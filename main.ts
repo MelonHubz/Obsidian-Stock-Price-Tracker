@@ -1,5 +1,6 @@
 import {
 	App,
+	DropdownComponent,
 	Editor,
 	MarkdownRenderChild,
 	MarkdownView,
@@ -8,8 +9,11 @@ import {
 	PluginSettingTab,
 	Setting,
 	SettingDefinitionItem,
+	TFile,
+	ToggleComponent,
 	editorInfoField,
 	requestUrl,
+	setIcon,
 } from 'obsidian';
 import { EditorView, ViewUpdate } from '@codemirror/view';
 import { Transaction } from '@codemirror/state';
@@ -52,13 +56,27 @@ interface YahooMeta {
 	exchangeTimezoneName?: string;
 	gmtoffset?: number;
 	currentTradingPeriod?: {
-		regular?: { start: number; end: number; gmtoffset?: number };
+		pre?: TradingPeriod;
+		regular?: TradingPeriod;
+		post?: TradingPeriod;
 	};
 	regularMarketPrice?: number;
+	regularMarketTime?: number;
+	regularMarketVolume?: number;
+	regularMarketDayHigh?: number;
+	regularMarketDayLow?: number;
+	fiftyTwoWeekHigh?: number;
+	fiftyTwoWeekLow?: number;
 	previousClose?: number;
 	chartPreviousClose?: number;
 	bid?: number;
 	ask?: number;
+}
+
+interface TradingPeriod {
+	start: number;
+	end: number;
+	gmtoffset?: number;
 }
 
 interface YahooQuoteArrays {
@@ -113,11 +131,39 @@ interface StockPluginSettings {
 	defaultRange: RangeKey;
 	defaultType: ChartType;
 	showExtended: boolean;
+	watchlistCondensed: boolean;
+	watchlistSort: WatchSort;
 }
 
 interface SparkConfig {
 	symbols: string[];
 	range: RangeKey;
+}
+
+type WatchSort = 'note' | 'symbol' | 'change-desc' | 'change-asc' | 'price-desc' | 'volume-desc';
+type MarketStatus = 'open' | 'pre' | 'post' | 'closed';
+
+/** One row of a watchlist, as shown in the block. */
+interface WatchData {
+	name: string;
+	currency?: string;
+	last: number;
+	change: number;
+	pct: number;
+	volume: number;
+	avgVolume: number;
+	dayLow?: number;
+	dayHigh?: number;
+	yearLow?: number;
+	yearHigh?: number;
+	status: MarketStatus;
+}
+
+interface WatchItem {
+	display: string;
+	api: string;
+	data?: WatchData;
+	error?: boolean;
 }
 
 /* ------------------------------------------------------------------ */
@@ -170,7 +216,30 @@ const DEFAULT_SETTINGS: StockPluginSettings = {
 	defaultRange: '1D',
 	defaultType: 'area',
 	showExtended: true,
+	watchlistCondensed: false,
+	watchlistSort: 'note',
 };
+
+const WATCH_SORTS: [WatchSort, string][] = [
+	['note', 'Note order'],
+	['symbol', 'Symbol (A–Z)'],
+	['change-desc', '% change: high to low'],
+	['change-asc', '% change: low to high'],
+	['price-desc', 'Price: high to low'],
+	['volume-desc', 'Volume: high to low'],
+];
+
+const WATCH_STATUS: Record<MarketStatus, { label: string; icon: string }> = {
+	open: { label: 'Open', icon: 'sun' },
+	pre: { label: 'Pre-market', icon: 'sunrise' },
+	post: { label: 'After hours', icon: 'sunset' },
+	closed: { label: 'Closed', icon: 'moon' },
+};
+
+/** The word that inserts a watchlist; never treated as a ticker. */
+const WATCHLIST_WORD = 'WATCHLIST';
+const WATCHLIST_BLOCK = '```stock-watchlist\n```';
+const MAX_WATCH_SYMBOLS = 50;
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 let gradientCounter = 0;
@@ -362,6 +431,87 @@ function parseSparkConfig(source: string): SparkConfig | string {
 		return 'Add a line like "symbols: AAPL, MSFT, BTC" to show sparklines.';
 	}
 	return { symbols, range: parseRange(kv['range']) ?? '1D' };
+}
+
+/**
+ * Every ticker in a note, in the order it first appears: $TICKER mentions in the text,
+ * plus the symbols of stock-chart and stock-sparkline blocks. Other code blocks are skipped.
+ */
+function extractNoteTickers(text: string): string[] {
+	const out: string[] = [];
+	const add = (raw: string) => {
+		const sym = cleanSymbol(raw);
+		if (sym && sym !== WATCHLIST_WORD && isValidSymbol(sym) && !out.includes(sym)) {
+			out.push(sym);
+		}
+	};
+	let fence: string | null = null; // language of the code block we're inside, or null
+	for (const line of text.split('\n')) {
+		const f = line.match(/^\s*(?:```|~~~)\s*([\w-]*)/);
+		if (f) {
+			fence = fence === null ? f[1].toLowerCase() : null;
+			continue;
+		}
+		if (fence === null) {
+			// $TSLA, $BRK-B ... but not $350.22, US$ or $WATCHLIST
+			const re = /(?:^|[^\w$])\$([A-Z][A-Z-]{0,9})(?![A-Za-z0-9])/g;
+			let m: RegExpExecArray | null;
+			while ((m = re.exec(line)) !== null) add(m[1]);
+		} else if (fence === 'stock-chart') {
+			const m = line.match(/^\s*(?:symbol|ticker)\s*:\s*(\S+)/i);
+			if (m) add(m[1]);
+		} else if (fence === 'stock-sparkline') {
+			const m = line.match(/^\s*symbols?\s*:\s*(.+)$/i);
+			if (m) m[1].split(/[,\s]+/).forEach(add);
+		}
+		if (out.length >= MAX_WATCH_SYMBOLS) break;
+	}
+	return out;
+}
+
+/** Calendar day of a timestamp in the exchange's time zone, e.g. "2026-12-10". */
+function exchangeDay(ts: number, tz: string | undefined): string {
+	const opts: Intl.DateTimeFormatOptions = { year: 'numeric', month: '2-digit', day: '2-digit' };
+	try {
+		return new Intl.DateTimeFormat('en-CA', { ...opts, timeZone: tz }).format(new Date(ts * 1000));
+	} catch {
+		return new Intl.DateTimeFormat('en-CA', opts).format(new Date(ts * 1000));
+	}
+}
+
+function marketStatus(meta: YahooMeta, nowSec: number): MarketStatus {
+	if (meta.instrumentType === 'CRYPTOCURRENCY') return 'open';
+	const p = meta.currentTradingPeriod;
+	const inside = (t?: TradingPeriod) => t !== undefined && nowSec >= t.start && nowSec < t.end;
+	if (!p) return 'closed';
+	if (inside(p.regular)) return 'open';
+	if (inside(p.pre)) return 'pre';
+	if (inside(p.post)) return 'post';
+	return 'closed';
+}
+
+/** Signed price change, with decimals based on the share price (4 below $1, otherwise 2). */
+function fmtSigned(v: number, price: number): string {
+	const digits = Math.abs(price) < 1 ? 4 : 2;
+	const s = Math.abs(v).toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits });
+	return `${v >= 0 ? '+' : '-'}${s}`;
+}
+
+/** Volume with two decimals, e.g. 251.13M, 6.90M, 248.41K. */
+function fmtVolume2(v: number): string {
+	return new Intl.NumberFormat(undefined, {
+		notation: 'compact',
+		minimumFractionDigits: 2,
+		maximumFractionDigits: 2,
+	}).format(v);
+}
+
+function fmtPct(v: number): string {
+	return `${v >= 0 ? '+' : ''}${v.toFixed(2)}%`;
+}
+
+function clamp01(v: number): number {
+	return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -831,6 +981,269 @@ class StockSparklineBlock extends MarkdownRenderChild {
 }
 
 /* ------------------------------------------------------------------ */
+/* Watchlist block                                                     */
+/* ------------------------------------------------------------------ */
+
+class StockWatchlistBlock extends MarkdownRenderChild {
+	private items: WatchItem[] = [];
+	private symbolsKey: string | null = null;
+	private asOf: number | null = null;
+	private rescanTimer: number | null = null;
+
+	private asOfEl!: HTMLElement;
+	private listEl!: HTMLElement;
+	private toggle!: ToggleComponent;
+	private dropdown!: DropdownComponent;
+
+	constructor(
+		containerEl: HTMLElement,
+		private plugin: StockPricePlugin,
+		private sourcePath: string,
+		private fixedSymbols: string[] | null
+	) {
+		super(containerEl);
+	}
+
+	onload() {
+		const el = this.containerEl;
+		el.addClass('stp-watch');
+
+		const head = el.createDiv({ cls: 'stp-watch-head' });
+		this.asOfEl = head.createDiv({ cls: 'stp-watch-asof' });
+		const viewWrap = head.createDiv({ cls: 'stp-watch-view' });
+		viewWrap.createSpan({ text: 'Expanded/Condensed' });
+		this.toggle = new ToggleComponent(viewWrap)
+			.setValue(this.plugin.settings.watchlistCondensed)
+			.onChange(async (value) => {
+				this.plugin.settings.watchlistCondensed = value;
+				this.render();
+				await this.plugin.saveSettings();
+			});
+		this.toggle.toggleEl.setAttr('aria-label', 'Condensed view');
+
+		const sortRow = el.createDiv({ cls: 'stp-watch-sort' });
+		sortRow.createSpan({ cls: 'stp-watch-sort-label', text: 'Sort list' });
+		this.dropdown = new DropdownComponent(sortRow);
+		for (const [value, label] of WATCH_SORTS) this.dropdown.addOption(value, label);
+		this.dropdown.setValue(this.plugin.settings.watchlistSort).onChange(async (value) => {
+			this.plugin.settings.watchlistSort = value as WatchSort;
+			this.render();
+			await this.plugin.saveSettings();
+		});
+
+		this.listEl = el.createDiv({ cls: 'stp-watch-list' });
+		this.render();
+		void this.rescan();
+
+		// Pick up tickers added to or removed from the note.
+		if (!this.fixedSymbols) {
+			this.registerEvent(
+				this.plugin.app.vault.on('modify', (file) => {
+					if (file.path === this.sourcePath) this.scheduleRescan();
+				})
+			);
+		}
+
+		this.registerInterval(
+			window.setInterval(() => {
+				if (this.containerEl.isConnected) void this.fetchAll();
+			}, UPDATE_INTERVAL)
+		);
+	}
+
+	onunload() {
+		if (this.rescanTimer !== null) window.clearTimeout(this.rescanTimer);
+	}
+
+	private scheduleRescan() {
+		if (this.rescanTimer !== null) window.clearTimeout(this.rescanTimer);
+		this.rescanTimer = window.setTimeout(() => {
+			this.rescanTimer = null;
+			void this.rescan();
+		}, 400);
+	}
+
+	private async readSymbols(): Promise<string[]> {
+		if (this.fixedSymbols) return this.fixedSymbols;
+		const file = this.plugin.app.vault.getAbstractFileByPath(this.sourcePath);
+		if (!(file instanceof TFile)) return [];
+		return extractNoteTickers(await this.plugin.app.vault.cachedRead(file));
+	}
+
+	private async rescan() {
+		let symbols: string[];
+		try {
+			symbols = await this.readSymbols();
+		} catch (error) {
+			console.error('Watchlist: could not read the note', error);
+			return;
+		}
+		const key = symbols.join(',');
+		if (key === this.symbolsKey) return;
+		this.symbolsKey = key;
+		const known = new Map(this.items.map((it) => [it.display, it]));
+		this.items = symbols.map((s) => known.get(s) ?? { display: s, api: normalizeSymbol(s) });
+		this.render();
+		await this.fetchAll();
+	}
+
+	private async fetchAll() {
+		if (this.items.length === 0) return;
+		this.listEl.addClass('stp-loading');
+		await Promise.all(
+			this.items.map(async (it) => {
+				try {
+					it.data = await this.plugin.fetchWatchData(it.api);
+					it.error = false;
+				} catch (error) {
+					console.error(`Watchlist error for ${it.display}:`, error);
+					it.error = true;
+				}
+			})
+		);
+		this.asOf = Date.now();
+		this.listEl.removeClass('stp-loading');
+		this.render();
+	}
+
+	private sorted(): WatchItem[] {
+		const sort = this.plugin.settings.watchlistSort;
+		if (sort === 'note') return [...this.items];
+		if (sort === 'symbol') return [...this.items].sort((a, b) => a.display.localeCompare(b.display));
+		const value = (it: WatchItem): number | undefined => {
+			const d = it.data;
+			if (!d || it.error) return undefined;
+			if (sort === 'price-desc') return d.last;
+			if (sort === 'volume-desc') return d.volume;
+			return d.pct;
+		};
+		const dir = sort === 'change-asc' ? 1 : -1;
+		return [...this.items].sort((a, b) => {
+			const va = value(a);
+			const vb = value(b);
+			if (va === undefined) return vb === undefined ? 0 : 1; // rows without data go last
+			if (vb === undefined) return -1;
+			return (va - vb) * dir;
+		});
+	}
+
+	private render() {
+		const condensed = this.plugin.settings.watchlistCondensed;
+		this.containerEl.toggleClass('is-condensed', condensed);
+		if (this.toggle.getValue() !== condensed) this.toggle.setValue(condensed);
+		if (this.dropdown.getValue() !== this.plugin.settings.watchlistSort) {
+			this.dropdown.setValue(this.plugin.settings.watchlistSort);
+		}
+
+		this.asOfEl.setText(this.asOf === null ? 'Loading…' : `As of ${this.fmtAsOf(this.asOf)}`);
+
+		this.listEl.empty();
+		if (this.symbolsKey !== null && this.items.length === 0) {
+			this.listEl.createDiv({
+				cls: 'stp-msg',
+				text: 'No tickers in this note yet. Type a ticker like $TSLA anywhere in the note and it shows up here.',
+			});
+			return;
+		}
+		for (const it of this.sorted()) this.renderRow(it);
+	}
+
+	private fmtAsOf(ms: number): string {
+		const opts: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-digit' };
+		try {
+			return `${new Intl.DateTimeFormat('en-US', { ...opts, timeZone: 'America/New_York' }).format(new Date(ms))} ET`;
+		} catch {
+			return new Intl.DateTimeFormat(undefined, opts).format(new Date(ms));
+		}
+	}
+
+	private renderRow(it: WatchItem) {
+		const d = it.error ? undefined : it.data;
+		const row = this.listEl.createDiv({ cls: 'stp-watch-row' });
+		if (d) row.addClass(d.change >= 0 ? 'stp-up' : 'stp-down');
+
+		/* ---- top line: badge, name, market status (+ prices when condensed) ---- */
+		const top = row.createDiv({ cls: 'stp-watch-top' });
+		top.createSpan({ cls: 'stp-watch-badge', text: it.display });
+		top.createSpan({ cls: 'stp-watch-name', text: d?.name || it.display });
+		if (d) {
+			const st = WATCH_STATUS[d.status];
+			const status = top.createSpan({ cls: `stp-watch-status stp-status-${d.status}` });
+			setIcon(status.createSpan({ cls: 'stp-watch-status-icon' }), st.icon);
+			status.createSpan({ text: st.label });
+		}
+		const mini = top.createDiv({ cls: 'stp-watch-mini' });
+		const missing = it.error ? 'n/a' : '…';
+		mini.createSpan({ cls: 'stp-watch-value', text: d ? fmtMoney(d.last, d.currency) : missing });
+		mini.createSpan({ cls: `stp-watch-value ${this.signCls(d)}`, text: d ? fmtSigned(d.change, d.last) : '' });
+		mini.createSpan({ cls: `stp-watch-value ${this.signCls(d)}`, text: d ? fmtPct(d.pct) : '' });
+
+		/* ---- expanded stats ---- */
+		const stats = row.createDiv({ cls: 'stp-watch-stats' });
+		if (it.error) {
+			stats.createDiv({ cls: 'stp-watch-error', text: `Couldn't load ${it.display}. Check the symbol and your connection.` });
+			return;
+		}
+
+		const quote = stats.createDiv({ cls: 'stp-watch-group stp-watch-quote' });
+		this.cell(quote, 'Last', d ? fmtMoney(d.last, d.currency) : '…');
+		this.cell(quote, 'Chg', d ? fmtSigned(d.change, d.last) : '', this.signCls(d), true);
+		this.cell(quote, '% Chg', d ? fmtPct(d.pct) : '', this.signCls(d), true);
+
+		const vol = stats.createDiv({ cls: 'stp-watch-group stp-watch-volume' });
+		const volLabels = vol.createDiv({ cls: 'stp-watch-labels' });
+		volLabels.createSpan({ cls: 'stp-watch-label', text: 'Volume' });
+		volLabels.createSpan({ cls: 'stp-watch-label', text: 'Avg vol' });
+		const volBar = vol.createDiv({ cls: 'stp-watch-volbar' });
+		if (d && d.volume > 0) {
+			const scale = Math.max(d.volume, d.avgVolume) * 1.1;
+			volBar.createDiv({ cls: 'stp-watch-volfill' }).style.width = `${(clamp01(d.volume / scale) * 100).toFixed(1)}%`;
+			if (d.avgVolume > 0) {
+				volBar.createDiv({ cls: 'stp-watch-volmark' }).style.left = `${(clamp01(d.avgVolume / scale) * 100).toFixed(1)}%`;
+			}
+		}
+		volBar.createSpan({ cls: 'stp-watch-voltext', text: d && d.volume > 0 ? fmtVolume2(d.volume) : '—' });
+		volBar.createSpan({ cls: 'stp-watch-voltext stp-watch-avgtext', text: d && d.avgVolume > 0 ? fmtVolume2(d.avgVolume) : '—' });
+		if (d) volBar.setAttr('aria-label', `Volume ${fmtVolume2(d.volume)}, average ${fmtVolume2(d.avgVolume)}`);
+
+		const range = stats.createDiv({ cls: 'stp-watch-group stp-watch-range' });
+		range.createDiv({ cls: 'stp-watch-label stp-watch-range-label', text: 'Year / day range' });
+		const nums = range.createDiv({ cls: 'stp-watch-range-nums' });
+		const lo = d?.yearLow;
+		const hi = d?.yearHigh;
+		nums.createSpan({ cls: 'stp-watch-value', text: lo !== undefined ? fmtNumber(lo) : '—' });
+		nums.createSpan({ cls: 'stp-watch-yr', text: 'YR' });
+		nums.createSpan({ cls: 'stp-watch-value', text: hi !== undefined ? fmtNumber(hi) : '—' });
+		const track = range.createDiv({ cls: 'stp-watch-track' });
+		if (d && lo !== undefined && hi !== undefined && hi > lo) {
+			const pos = (v: number) => clamp01((v - lo) / (hi - lo)) * 100;
+			if (d.dayLow !== undefined && d.dayHigh !== undefined) {
+				const seg = track.createDiv({ cls: 'stp-watch-day' });
+				seg.style.left = `${pos(d.dayLow).toFixed(1)}%`;
+				seg.style.width = `${Math.max(0.8, pos(d.dayHigh) - pos(d.dayLow)).toFixed(1)}%`;
+			}
+			track.createDiv({ cls: 'stp-watch-dot' }).style.left = `${pos(d.last).toFixed(1)}%`;
+			const dayText =
+				d.dayLow !== undefined && d.dayHigh !== undefined
+					? `Day range ${fmtNumber(d.dayLow)} – ${fmtNumber(d.dayHigh)} · `
+					: '';
+			track.setAttr('aria-label', `${dayText}52-week range ${fmtNumber(lo)} – ${fmtNumber(hi)}`);
+		}
+	}
+
+	private signCls(d: WatchData | undefined): string {
+		if (!d) return '';
+		return d.change >= 0 ? 'stp-pos' : 'stp-neg';
+	}
+
+	private cell(parent: HTMLElement, label: string, value: string, cls = '', right = false) {
+		const c = parent.createDiv({ cls: right ? 'stp-watch-cell stp-watch-right' : 'stp-watch-cell' });
+		c.createDiv({ cls: 'stp-watch-label', text: label });
+		c.createDiv({ cls: `stp-watch-value ${cls}`.trim(), text: value });
+	}
+}
+
+/* ------------------------------------------------------------------ */
 /* Settings tab                                                        */
 /* ------------------------------------------------------------------ */
 
@@ -1000,6 +1413,20 @@ export default class StockPricePlugin extends Plugin {
 				}
 				ctx.addChild(new StockSparklineBlock(el, this, cfg));
 			});
+
+			// ```stock-watchlist blocks: every ticker in the note, or an optional "symbols:" list
+			this.registerMarkdownCodeBlockProcessor('stock-watchlist', (source, el, ctx) => {
+				const listed = parseKeyValues(source)['symbols'];
+				const fixed = listed
+					? listed
+							.split(/[,\s]+/)
+							.map(cleanSymbol)
+							.filter((s) => isValidSymbol(s) && s !== WATCHLIST_WORD)
+							.filter((s, i, all) => all.indexOf(s) === i)
+							.slice(0, MAX_WATCH_SYMBOLS)
+					: null;
+				ctx.addChild(new StockWatchlistBlock(el, this, ctx.sourcePath, fixed && fixed.length > 0 ? fixed : null));
+			});
 		});
 
 		await this.startOptional('commands', () => {
@@ -1028,6 +1455,14 @@ export default class StockPricePlugin extends Plugin {
 					editor.replaceSelection('```stock-sparkline\nsymbols: AAPL, MSFT, BTC\nrange: 1D\n```\n');
 				},
 			});
+
+			this.addCommand({
+				id: 'insert-watchlist',
+				name: 'Insert stock watchlist',
+				editorCallback: (editor: Editor) => {
+					editor.replaceSelection(WATCHLIST_BLOCK + '\n');
+				},
+			});
 		});
 	}
 
@@ -1044,6 +1479,9 @@ export default class StockPricePlugin extends Plugin {
 	async loadSettings() {
 		const saved = (await this.loadData()) as Partial<StockPluginSettings> | null;
 		this.settings = { ...DEFAULT_SETTINGS, ...saved };
+		if (!WATCH_SORTS.some(([value]) => value === this.settings.watchlistSort)) {
+			this.settings.watchlistSort = DEFAULT_SETTINGS.watchlistSort;
+		}
 	}
 
 	async saveSettings() {
@@ -1064,7 +1502,7 @@ export default class StockPricePlugin extends Plugin {
 			const line = editor.getLine(i);
 			const match = line.match(/\$([A-Z-]{1,10})\b/);
 
-			if (match) {
+			if (match && match[1] !== WATCHLIST_WORD) {
 				const apiSymbol = normalizeSymbol(match[1]);
 				const nextLineText = lineAt(editor, i + 1);
 
@@ -1086,6 +1524,14 @@ export default class StockPricePlugin extends Plugin {
 			const line = editor.getLine(cursor.line);
 
 			const textBeforeCursor = line.substring(0, cursor.ch);
+
+			// $WATCHLIST (any case) + space turns into a watchlist block.
+			const watch = textBeforeCursor.match(/\$watchlist\s*$/i);
+			if (watch && watch.index !== undefined) {
+				this.insertWatchlist(editor, cursor.line, watch.index, cursor.ch);
+				return;
+			}
+
 			// Allow spaces after the ticker, so pressing space again on "$TSLA " still works.
 			const match = textBeforeCursor.match(/\$([A-Z-]{1,10})\s*$/);
 
@@ -1110,7 +1556,13 @@ export default class StockPricePlugin extends Plugin {
 	/** "Get quote for this line" command: adds a quote for the $TICKER on the cursor's line, or refreshes it. */
 	private async quoteCurrentLine(editor: Editor) {
 		const lineNo = editor.getCursor().line;
-		const match = editor.getLine(lineNo).match(/\$([A-Z-]{1,10})\b/);
+		const lineText = editor.getLine(lineNo);
+		const watch = lineText.match(/\$watchlist\b/i);
+		if (watch && watch.index !== undefined) {
+			this.insertWatchlist(editor, lineNo, watch.index, watch.index + watch[0].length);
+			return;
+		}
+		const match = lineText.match(/\$([A-Z-]{1,10})\b/);
 		if (!match) {
 			new Notice('Stock Price Tracker: put a $TICKER (like $TSLA) on this line first.');
 			return;
@@ -1122,6 +1574,20 @@ export default class StockPricePlugin extends Plugin {
 		} else {
 			await this.fetchAndDisplayStock(editor, displaySymbol, apiSymbol, lineNo);
 		}
+	}
+
+	/**
+	 * Replaces "$WATCHLIST" (characters from..to on the line) with a stock-watchlist block on its own
+	 * lines. Text before or after it on the same line is kept, above and below the block.
+	 */
+	private insertWatchlist(editor: Editor, lineNo: number, from: number, to: number) {
+		const line = editor.getLine(lineNo);
+		const before = line.slice(0, from).trimEnd();
+		const after = line.slice(to).trim();
+		const text = (before ? before + '\n' : '') + WATCHLIST_BLOCK + '\n' + after;
+		editor.replaceRange(text, { line: lineNo, ch: 0 }, { line: lineNo, ch: line.length });
+		// Cursor goes to the line below the block, so you can keep typing.
+		editor.setCursor({ line: lineNo + (before ? 1 : 0) + 2, ch: 0 });
 	}
 
 	private getTimestamp(): string {
@@ -1311,5 +1777,43 @@ export default class StockPricePlugin extends Plugin {
 		const data: ChartData = { meta: result.meta, points };
 		this.chartCache.set(key, { data, timestamp: Date.now() });
 		return data;
+	}
+
+	/** Everything a watchlist row needs, from one 3-month daily request (cached for a minute). */
+	async fetchWatchData(apiSymbol: string): Promise<WatchData> {
+		const { meta, points } = await this.fetchChart(apiSymbol, '3M', false);
+		const lastPt = points.length > 0 ? points[points.length - 1] : undefined;
+		const last = meta.regularMarketPrice ?? lastPt?.c;
+		if (last === undefined) throw new Error('No quote data returned');
+
+		// Is the newest daily bar today's session? Then yesterday's close is the bar before it.
+		const tz = meta.exchangeTimezoneName;
+		const lastIsSession =
+			lastPt !== undefined &&
+			(meta.regularMarketTime === undefined ||
+				exchangeDay(lastPt.t, tz) === exchangeDay(meta.regularMarketTime, tz));
+		const history = lastIsSession ? points.slice(0, -1) : points;
+		const prevClose =
+			history.length > 0 ? history[history.length - 1].c : meta.previousClose ?? meta.chartPreviousClose ?? last;
+		const change = last - prevClose;
+
+		// Average daily volume over the previous 65 sessions (about 3 months).
+		const vols = history.slice(-65).map((p) => p.v).filter((v) => v > 0);
+		const avgVolume = vols.length > 0 ? vols.reduce((a, b) => a + b, 0) / vols.length : 0;
+
+		return {
+			name: meta.longName ?? meta.shortName ?? apiSymbol,
+			currency: meta.currency,
+			last,
+			change,
+			pct: prevClose !== 0 ? (change / prevClose) * 100 : 0,
+			volume: meta.regularMarketVolume ?? (lastIsSession && lastPt ? lastPt.v : 0),
+			avgVolume,
+			dayLow: meta.regularMarketDayLow,
+			dayHigh: meta.regularMarketDayHigh,
+			yearLow: meta.fiftyTwoWeekLow,
+			yearHigh: meta.fiftyTwoWeekHigh,
+			status: marketStatus(meta, Date.now() / 1000),
+		};
 	}
 }

@@ -272,3 +272,279 @@
 	fill: var(--text-faint);
 	fill-opacity: 0.55;
 }
+
+/* ---------- watchlist ---------- */
+.stp-watch {
+	container-type: inline-size;
+	margin: 8px 0;
+	font-variant-numeric: tabular-nums;
+}
+.stp-watch-head {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px 16px;
+	margin-bottom: 10px;
+	/* room for Obsidian's "edit block" button in the top-right corner */
+	padding-right: 32px;
+}
+.stp-watch-asof,
+.stp-watch-label,
+.stp-watch-status,
+.stp-watch-badge {
+	font-family: var(--font-monospace);
+	text-transform: uppercase;
+	letter-spacing: 0.06em;
+}
+.stp-watch-asof {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+.stp-watch-view,
+.stp-watch-sort {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	font-size: var(--font-ui-small);
+	color: var(--text-normal);
+}
+.stp-watch-sort {
+	margin-bottom: 10px;
+}
+.stp-watch-sort .dropdown {
+	flex: 1;
+	max-width: 420px;
+}
+.stp-watch-list.stp-loading {
+	opacity: 0.7;
+}
+
+/* one ticker */
+.stp-watch-row {
+	--stp-color: var(--text-muted);
+	padding: 12px 2px 14px;
+	border-bottom: 1px solid var(--background-modifier-border);
+}
+.stp-watch-row.stp-up {
+	--stp-color: var(--color-green);
+}
+.stp-watch-row.stp-down {
+	--stp-color: var(--color-red);
+}
+.stp-watch-row:first-child {
+	border-top: 1px solid var(--background-modifier-border);
+}
+.stp-watch-top {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+.stp-watch-badge {
+	flex: none;
+	padding: 1px 5px;
+	border-radius: var(--radius-s);
+	background: var(--stp-color);
+	color: var(--text-on-accent);
+	font-size: var(--font-ui-smaller);
+	font-weight: 700;
+	letter-spacing: 0.03em;
+}
+.stp-watch-name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-weight: 600;
+	color: var(--text-normal);
+}
+.stp-watch-status {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+.stp-watch-status-icon {
+	display: inline-flex;
+}
+.stp-watch-status-icon svg {
+	width: 14px;
+	height: 14px;
+}
+.stp-status-open .stp-watch-status-icon {
+	color: var(--color-yellow);
+}
+.stp-status-pre .stp-watch-status-icon,
+.stp-status-post .stp-watch-status-icon {
+	color: var(--color-orange);
+}
+.stp-watch-mini {
+	display: none;
+	margin-left: auto;
+	gap: 14px;
+	white-space: nowrap;
+	font-size: var(--font-ui-small);
+}
+.stp-watch-label {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	white-space: nowrap;
+	margin-bottom: 6px;
+}
+.stp-watch-value {
+	color: var(--text-normal);
+	font-size: var(--font-ui-small);
+	white-space: nowrap;
+}
+.stp-watch-value.stp-pos {
+	color: var(--color-green);
+}
+.stp-watch-value.stp-neg {
+	color: var(--color-red);
+}
+.stp-watch-error {
+	grid-column: 1 / -1;
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+}
+
+/* stats: quote | volume | year range */
+.stp-watch-stats {
+	display: grid;
+	grid-template-columns: 1.15fr 1fr 1fr;
+	margin-top: 12px;
+}
+.stp-watch-group {
+	min-width: 0;
+	padding: 0 14px;
+}
+.stp-watch-group:first-child {
+	padding-left: 0;
+}
+.stp-watch-group + .stp-watch-group {
+	border-left: 1px solid var(--background-modifier-border);
+}
+.stp-watch-group:last-child {
+	padding-right: 0;
+}
+.stp-watch-quote {
+	display: grid;
+	grid-template-columns: repeat(3, 1fr);
+	gap: 8px;
+}
+.stp-watch-right {
+	text-align: right;
+}
+.stp-watch-labels {
+	display: flex;
+	justify-content: space-between;
+	gap: 8px;
+}
+
+/* volume bar: fill = today's volume, marker = average volume */
+.stp-watch-volbar {
+	position: relative;
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	height: 22px;
+	padding: 0 6px;
+	background: var(--background-secondary);
+	border-radius: var(--radius-s);
+	overflow: hidden;
+}
+.stp-watch-volfill {
+	position: absolute;
+	inset: 0 auto 0 0;
+	background: var(--background-modifier-border);
+	background: color-mix(in srgb, var(--text-muted) 28%, transparent);
+}
+.stp-watch-volmark {
+	position: absolute;
+	bottom: 0;
+	width: 0;
+	height: 0;
+	transform: translateX(-50%);
+	border-left: 4px solid transparent;
+	border-right: 4px solid transparent;
+	border-bottom: 5px solid var(--text-normal);
+}
+.stp-watch-voltext {
+	position: relative;
+	color: var(--text-normal);
+	font-size: var(--font-ui-smaller);
+	white-space: nowrap;
+}
+
+/* year range: dot = last price, highlighted segment = today's range */
+.stp-watch-range-label {
+	text-align: center;
+}
+.stp-watch-range-nums {
+	display: flex;
+	justify-content: space-between;
+	align-items: baseline;
+	gap: 6px;
+}
+.stp-watch-yr {
+	color: var(--text-faint);
+	font-family: var(--font-monospace);
+	font-size: 9px;
+}
+.stp-watch-track {
+	position: relative;
+	height: 8px;
+	margin-top: 4px;
+	background: var(--background-secondary);
+	border-radius: 4px;
+}
+.stp-watch-day {
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	border-radius: 4px;
+	background: var(--stp-color);
+	opacity: 0.45;
+}
+.stp-watch-dot {
+	position: absolute;
+	top: 50%;
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background: var(--text-normal);
+	transform: translate(-50%, -50%);
+}
+
+/* condensed: one line per ticker */
+.stp-watch.is-condensed .stp-watch-row {
+	padding: 8px 2px;
+}
+.stp-watch.is-condensed .stp-watch-stats {
+	display: none;
+}
+.stp-watch.is-condensed .stp-watch-mini {
+	display: flex;
+}
+
+/* narrow notes and phones: stack the three groups */
+@container (max-width: 560px) {
+	.stp-watch-stats {
+		grid-template-columns: 1fr;
+		gap: 12px;
+	}
+	.stp-watch-group,
+	.stp-watch-group:first-child,
+	.stp-watch-group:last-child {
+		padding: 0;
+	}
+	.stp-watch-group + .stp-watch-group {
+		border-left: none;
+	}
+	.stp-watch.is-condensed .stp-watch-status {
+		display: none;
+	}
+}

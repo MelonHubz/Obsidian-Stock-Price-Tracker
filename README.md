@@ -1,6 +1,6 @@
 # Stock Price Tracker for Obsidian
 
-Live stock and crypto prices from Yahoo Finance, right in your notes. Type a ticker like `$TSLA` and press space to get a quote and a live chart, or add interactive charts and sparkline lists anywhere.
+Live stock and crypto prices from Yahoo Finance, right in your notes. Type a ticker like `$TSLA` and press space to get a quote and a live chart, type `$WATCHLIST` for a watchlist of every ticker in the note, or add interactive charts and sparkline lists anywhere.
 
 ## 1. Quick quotes with an automatic chart
 
@@ -79,6 +79,28 @@ range: 1D
 ````
 
 Edit the `symbols` line to list the tickers you want (up to 25, separated by commas) and `range` to pick the period (`1D`, `5D`, `1M`, `3M`, `6M`, `YTD`, `1Y`, `5Y`, `Max`). Each row shows the price, the percent change for that range, and a small green or red trend line. Rows refresh every minute.
+
+## 4. Watchlist
+
+Type `$WATCHLIST` and press **space** (upper or lower case both work). It becomes a watchlist of every ticker in the note: each `$TICKER` you've typed, plus the symbols in your chart and sparkline blocks. Add or remove a ticker in the note and the watchlist updates by itself. You can also press `Ctrl+P` and run **Insert stock watchlist**.
+
+Each row shows:
+
+| Column | What it shows |
+| --- | --- |
+| Last, Chg, % Chg | Current price and today's change (green up, red down) |
+| Volume / Avg vol | Today's volume as a bar; the small marker is the 3-month average |
+| Year / day range | 52-week low and high; the dot is the current price, the colored part is today's range |
+
+Next to each name you'll see whether the market is **Open**, in **Pre-market**, **After hours** or **Closed**. Use the **Expanded/Condensed** switch for one line per ticker, and **Sort list** to sort by note order, symbol, % change, price or volume. Both choices are remembered. Rows refresh every minute.
+
+To show a fixed list instead of the note's tickers, add a `symbols` line:
+
+````
+```stock-watchlist
+symbols: AAPL, MSFT, BTC
+```
+````
 
 ## Installation
 
