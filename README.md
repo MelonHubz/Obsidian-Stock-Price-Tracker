@@ -17,6 +17,10 @@ $TSLA
 (chart appears here)
 ```
 
+### Get quote for this line
+
+Put the cursor on a line with a `$TICKER`, press `Ctrl+P` and run **Get quote for this line**. It adds the quote, or refreshes it if one is already there.
+
 Crypto shortcuts: `$BTC`, `$ETH`, `$DOGE`, `$ADA`, `$SOL`, `$XRP` map to their `-USD` pairs.
 
 ### Turn the automatic chart on or off

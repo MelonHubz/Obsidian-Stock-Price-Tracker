@@ -985,6 +985,14 @@ export default class StockPricePlugin extends Plugin {
 
 		await this.startOptional('commands', () => {
 			this.addCommand({
+				id: 'get-quote-for-line',
+				name: 'Get quote for this line',
+				editorCallback: (editor: Editor) => {
+					void this.quoteCurrentLine(editor);
+				},
+			});
+
+			this.addCommand({
 				id: 'insert-chart',
 				name: 'Insert stock chart',
 				editorCallback: (editor: Editor) => {
@@ -1059,7 +1067,8 @@ export default class StockPricePlugin extends Plugin {
 			const line = editor.getLine(cursor.line);
 
 			const textBeforeCursor = line.substring(0, cursor.ch);
-			const match = textBeforeCursor.match(/\$([A-Z-]{1,10})$/);
+			// Allow spaces after the ticker, so pressing space again on "$TSLA " still works.
+			const match = textBeforeCursor.match(/\$([A-Z-]{1,10})\s*$/);
 
 			if (match) {
 				const displaySymbol = match[1];
@@ -1076,6 +1085,23 @@ export default class StockPricePlugin extends Plugin {
 			const reason = error instanceof Error ? error.message : String(error);
 			console.error('Stock Price Tracker keypress error:', error);
 			new Notice(`Stock Price Tracker: something went wrong (${reason})`);
+		}
+	}
+
+	/** "Get quote for this line" command: adds a quote for the $TICKER on the cursor's line, or refreshes it. */
+	private async quoteCurrentLine(editor: Editor) {
+		const lineNo = editor.getCursor().line;
+		const match = editor.getLine(lineNo).match(/\$([A-Z-]{1,10})\b/);
+		if (!match) {
+			new Notice('Stock Price Tracker: put a $TICKER (like $TSLA) on this line first.');
+			return;
+		}
+		const displaySymbol = match[1];
+		const apiSymbol = normalizeSymbol(displaySymbol);
+		if (lineAt(editor, lineNo + 1).includes('Ask:')) {
+			await this.updateStockDisplay(editor, apiSymbol, lineNo);
+		} else {
+			await this.fetchAndDisplayStock(editor, displaySymbol, apiSymbol, lineNo);
 		}
 	}
 
