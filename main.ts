@@ -8,8 +8,11 @@ import {
 	PluginSettingTab,
 	Setting,
 	SettingDefinitionItem,
+	editorInfoField,
 	requestUrl,
 } from 'obsidian';
+import { EditorView, ViewUpdate } from '@codemirror/view';
+import { Transaction } from '@codemirror/state';
 
 /* ------------------------------------------------------------------ */
 /* Types                                                               */
@@ -201,6 +204,16 @@ function parseKeyValues(source: string): Record<string, string> {
 /** Returns the text of a line, or '' if the line doesn't exist (e.g. the line below the last one). */
 function lineAt(editor: Editor, n: number): string {
 	return n >= 0 && n < editor.lineCount() ? editor.getLine(n) : '';
+}
+
+/** True when this editor change is the user typing a single space (not a paste, undo or plugin edit). */
+function isTypedSpace(tr: Transaction): boolean {
+	if (!tr.isUserEvent('input.type')) return false;
+	let space = false;
+	tr.changes.iterChanges((_fromA, _toA, _fromB, _toB, inserted) => {
+		if (inserted.toString() === ' ') space = true;
+	});
+	return space;
 }
 
 function cleanSymbol(raw: string): string {
@@ -924,15 +937,21 @@ export default class StockPricePlugin extends Plugin {
 
 	async onload() {
 		// Core feature first: $TICKER + space quotes. Nothing below can stop this from loading.
-		const doc = typeof activeDocument === 'undefined' ? window.document : activeDocument;
-		this.registerDomEvent(doc, 'keydown', (evt: KeyboardEvent) => {
-			if (evt.key === ' ') {
-				const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-				if (view) {
-					void this.handleKeyPress(view.editor);
+		// Watch the editor itself for a typed space, instead of listening for keypresses on the
+		// whole window: that listener could be lost after an in-app update, and mobile keyboards
+		// don't always report the space key.
+		this.registerEditorExtension(
+			EditorView.updateListener.of((update: ViewUpdate) => {
+				if (!update.docChanged || !update.transactions.some(isTypedSpace)) return;
+				const editor =
+					update.state.field(editorInfoField, false)?.editor ??
+					this.app.workspace.getActiveViewOfType(MarkdownView)?.editor;
+				if (editor) {
+					// Run after this editor update has finished.
+					window.setTimeout(() => void this.handleKeyPress(editor), 0);
 				}
-			}
-		});
+			})
+		);
 
 		// Refresh inline quote lines every minute
 		this.registerInterval(
