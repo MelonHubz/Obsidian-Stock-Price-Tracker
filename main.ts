@@ -7,6 +7,7 @@ import {
 	Plugin,
 	PluginSettingTab,
 	Setting,
+	SettingDefinitionItem,
 	requestUrl,
 } from 'obsidian';
 
@@ -823,6 +824,42 @@ class StockSparklineBlock extends MarkdownRenderChild {
 class StockSettingTab extends PluginSettingTab {
 	constructor(app: App, private plugin: StockPricePlugin) {
 		super(app, plugin);
+	}
+
+	/**
+	 * Describes the settings so Obsidian 1.13+ can include them in its settings search.
+	 * The page itself is still drawn by display() below, which also covers older versions.
+	 */
+	getSettingDefinitions(): SettingDefinitionItem[] {
+		const rangeOptions: Record<string, string> = {};
+		for (const r of DEFAULT_RANGES) {
+			rangeOptions[r] = rangeLabel(r);
+		}
+		return [
+			{
+				name: 'Show chart under quotes',
+				desc: 'When you type a $ticker and press space, also add a live chart below the quote line.',
+				control: { type: 'toggle', key: 'autoChart' },
+			},
+			{
+				name: 'Show pre-market and after-hours',
+				desc: 'Include extended-hours trading on 1D and 5D charts, shown in gray.',
+				control: { type: 'toggle', key: 'showExtended' },
+			},
+			{
+				name: 'Default chart range',
+				desc: 'The range new charts start on. You can still switch ranges on the chart itself.',
+				control: { type: 'dropdown', key: 'defaultRange', options: rangeOptions },
+			},
+			{
+				name: 'Default chart style',
+				control: {
+					type: 'dropdown',
+					key: 'defaultType',
+					options: { area: 'Area', line: 'Line', candle: 'Candles' },
+				},
+			},
+		];
 	}
 
 	display(): void {
