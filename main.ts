@@ -469,6 +469,12 @@ function extractNoteTickers(text: string): string[] {
 	return out;
 }
 
+/** The ticker of a quote line like "🟢 **TSLA**: $250.00 | Bid: ...", or null if it isn't one. */
+function quoteLineSymbol(text: string): string | null {
+	const m = text.match(/^\s*(?:🟢|🔴)\s*\*\*([A-Z0-9.^=-]{1,15})\*\*:/u);
+	return m ? m[1] : null;
+}
+
 /** Calendar day of a timestamp in the exchange's time zone, e.g. "2026-12-10". */
 function exchangeDay(ts: number, tz: string | undefined): string {
 	const opts: Intl.DateTimeFormatOptions = { year: 'numeric', month: '2-digit', day: '2-digit' };
@@ -1503,18 +1509,17 @@ export default class StockPricePlugin extends Plugin {
 			const match = line.match(/\$([A-Z-]{1,10})\b/);
 
 			if (match && match[1] !== WATCHLIST_WORD) {
-				const apiSymbol = normalizeSymbol(match[1]);
 				const nextLineText = lineAt(editor, i + 1);
 
 				// Only refresh if stock data already exists on the next line
 				if (nextLineText && (nextLineText.includes('🟢') || nextLineText.includes('🔴'))) {
-					stocksToUpdate.push({ symbol: apiSymbol, line: i });
+					stocksToUpdate.push({ symbol: match[1], line: i });
 				}
 			}
 		}
 
 		for (const stockInfo of stocksToUpdate) {
-			await this.updateStockDisplay(editor, stockInfo.symbol, stockInfo.line);
+			await this.updateStockDisplay(editor, stockInfo.line, stockInfo.symbol);
 		}
 	}
 
@@ -1570,7 +1575,7 @@ export default class StockPricePlugin extends Plugin {
 		const displaySymbol = match[1];
 		const apiSymbol = normalizeSymbol(displaySymbol);
 		if (lineAt(editor, lineNo + 1).includes('Ask:')) {
-			await this.updateStockDisplay(editor, apiSymbol, lineNo);
+			await this.updateStockDisplay(editor, lineNo, displaySymbol);
 		} else {
 			await this.fetchAndDisplayStock(editor, displaySymbol, apiSymbol, lineNo);
 		}
@@ -1632,24 +1637,30 @@ export default class StockPricePlugin extends Plugin {
 		}
 	}
 
-	private async updateStockDisplay(editor: Editor, apiSymbol: string, line: number) {
+	/**
+	 * Refreshes the quote line under `line`. The ticker comes from the quote line itself
+	 * ("🟢 **BTC**: ..."), so a line with several $TICKERs keeps the one that was quoted.
+	 * `fallbackSymbol` is used only if the quote line can't be read.
+	 */
+	private async updateStockDisplay(editor: Editor, line: number, fallbackSymbol: string) {
 		try {
+			const displaySymbol = quoteLineSymbol(lineAt(editor, line + 1)) ?? fallbackSymbol;
+			const apiSymbol = normalizeSymbol(displaySymbol);
+
 			// Clear cache to force fresh data
 			this.stockCache.delete(apiSymbol);
 
 			const stockData = await this.fetchStockData(apiSymbol);
 
 			if (stockData) {
-				const lineText = editor.getLine(line);
-				const match = lineText.match(/\$([A-Z-]{1,10})\b/);
-				const displaySymbol = match ? match[1] : apiSymbol;
 				const stockInfo = this.formatQuoteLine(displaySymbol, stockData);
 
 				const nextLine = line + 1;
 				const currentNextLine = lineAt(editor, nextLine);
 
-				// Replace the existing stock info line
-				if (currentNextLine && (currentNextLine.includes('🟢') || currentNextLine.includes('🔴'))) {
+				// Replace the existing stock info line, if it's still the same ticker's quote
+				const stillSame = (quoteLineSymbol(currentNextLine) ?? fallbackSymbol) === displaySymbol;
+				if (stillSame && currentNextLine && (currentNextLine.includes('🟢') || currentNextLine.includes('🔴'))) {
 					editor.replaceRange(
 						stockInfo,
 						{ line: nextLine, ch: 0 },

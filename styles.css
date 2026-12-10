@@ -459,8 +459,8 @@
 .stp-watch-volfill {
 	position: absolute;
 	inset: 0 auto 0 0;
-	background: var(--background-modifier-border);
-	background: color-mix(in srgb, var(--text-muted) 28%, transparent);
+	background: var(--text-muted);
+	opacity: 0.28;
 }
 .stp-watch-volmark {
 	position: absolute;
