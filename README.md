@@ -37,19 +37,6 @@ Pre-market and after-hours trading appears in gray (shaded background, gray line
 | `height` | chart height, 120–500 | `220` |
 | `ranges` | which range buttons to show, e.g. `1D, 1M, 1Y` | all |
 
-## 3. Sparkline list
-
-Use **Insert stock sparkline list**, or:
-
-````
-```stock-sparkline
-symbols: AAPL, MSFT, TSLA, BTC
-range: 1D
-```
-````
-
-Shows price, percent change for the range, and a small colored trend line for each symbol (up to 25).
-
 ## Installation
 
 ### Community plugins
