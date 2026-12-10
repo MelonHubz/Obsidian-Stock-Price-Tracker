@@ -43,7 +43,7 @@ npm run build    # production build
 
 ## Disclaimer
 
-Data comes from Yahoo Finance's unofficial public endpoint. It is undocumented and may change, rate-limit or stop working at any time. Quotes may be delayed. This plugin is for convenience only and is **not financial advice**.
+Data comes from Yahoo Finance's unofficial public endpoint. It is undocumented and may change, rate-limit or stop working at any time. Quotes may be delayed. This plugin is for convenience only and is **not financial advice**.This plugin sends requests to Yahoo Finance (query1.finance.yahoo.com) to fetch quotes. Only ticker symbols are sent. No note content, personal data or analytics are collected or transmitted.
 
 ## License
 
