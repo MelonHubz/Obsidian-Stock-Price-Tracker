@@ -1,246 +1,1233 @@
-import { Plugin, Editor, MarkdownView, Notice, requestUrl } from 'obsidian';
+import {
+	App,
+	Editor,
+	MarkdownRenderChild,
+	MarkdownView,
+	Notice,
+	Plugin,
+	PluginSettingTab,
+	Setting,
+	requestUrl,
+} from 'obsidian';
+
+/* ------------------------------------------------------------------ */
+/* Types                                                               */
+/* ------------------------------------------------------------------ */
+
+type RangeKey = '24H' | '1D' | '5D' | '1M' | '3M' | '6M' | 'YTD' | '1Y' | '5Y' | 'MAX';
+type ChartType = 'line' | 'area' | 'candle';
+type Session = 'pre' | 'regular' | 'post';
+
+interface RangeSpec {
+	range: string;
+	interval: string;
+	intraday: boolean;
+	hours?: number;
+}
 
 interface StockData {
-    symbol: string;
-    price: number;
-    bid: number;
-    ask: number;
-    change: number;
-    changePercent: number;
+	symbol: string;
+	price: number;
+	bid: number;
+	ask: number;
+	change: number;
+	changePercent: number;
 }
 
 interface StockLineInfo {
-    symbol: string;
-    line: number;
+	symbol: string;
+	line: number;
 }
 
+interface YahooMeta {
+	symbol?: string;
+	currency?: string;
+	longName?: string;
+	shortName?: string;
+	instrumentType?: string;
+	exchangeTimezoneName?: string;
+	gmtoffset?: number;
+	currentTradingPeriod?: {
+		regular?: { start: number; end: number; gmtoffset?: number };
+	};
+	regularMarketPrice?: number;
+	previousClose?: number;
+	chartPreviousClose?: number;
+	bid?: number;
+	ask?: number;
+}
+
+interface YahooQuoteArrays {
+	open?: (number | null)[];
+	high?: (number | null)[];
+	low?: (number | null)[];
+	close?: (number | null)[];
+	volume?: (number | null)[];
+}
+
+interface YahooResult {
+	meta: YahooMeta;
+	timestamp?: number[];
+	indicators?: { quote?: YahooQuoteArrays[] };
+}
+
+interface YahooChartResponse {
+	chart: {
+		result: YahooResult[] | null;
+		error: { code?: string; description?: string } | null;
+	};
+}
+
+interface ChartPoint {
+	t: number;
+	o: number;
+	h: number;
+	l: number;
+	c: number;
+	v: number;
+	s: Session;
+}
+
+interface ChartData {
+	meta: YahooMeta;
+	points: ChartPoint[];
+}
+
+interface ChartConfig {
+	displaySymbol: string;
+	apiSymbol: string;
+	range: RangeKey;
+	ranges: RangeKey[];
+	type: ChartType;
+	volume: boolean;
+	extended: boolean;
+	height: number;
+}
+
+interface StockPluginSettings {
+	autoChart: boolean;
+	defaultRange: RangeKey;
+	defaultType: ChartType;
+	showExtended: boolean;
+}
+
+interface SparkConfig {
+	symbols: string[];
+	range: RangeKey;
+}
+
+/* ------------------------------------------------------------------ */
+/* Constants                                                           */
+/* ------------------------------------------------------------------ */
+
+const YAHOO_CHART_URL = 'https://query1.finance.yahoo.com/v8/finance/chart/';
+const CACHE_DURATION = 60000; // quotes: 1 minute
+const UPDATE_INTERVAL = 60000; // refresh every minute
+
+const RANGE_SPECS: Record<RangeKey, RangeSpec> = {
+	'24H': { range: '1d', interval: '5m', intraday: true, hours: 24 },
+	'1D': { range: '1d', interval: '5m', intraday: true },
+	'5D': { range: '5d', interval: '15m', intraday: true },
+	'1M': { range: '1mo', interval: '1d', intraday: false },
+	'3M': { range: '3mo', interval: '1d', intraday: false },
+	'6M': { range: '6mo', interval: '1d', intraday: false },
+	'YTD': { range: 'ytd', interval: '1d', intraday: false },
+	'1Y': { range: '1y', interval: '1d', intraday: false },
+	'5Y': { range: '5y', interval: '1wk', intraday: false },
+	'MAX': { range: 'max', interval: '1mo', intraday: false },
+};
+
+const DEFAULT_RANGES: RangeKey[] = ['1D', '5D', '1M', '3M', '6M', 'YTD', '1Y', '5Y', 'MAX'];
+
+const RANGE_ALIASES: Record<string, RangeKey> = {
+	'24H': '24H', '24HR': '24H', '24HRS': '24H', '24HOURS': '24H',
+	'1D': '1D', 'D': '1D', 'DAY': '1D', 'TODAY': '1D',
+	'5D': '5D', '1W': '5D', 'WEEK': '5D',
+	'1M': '1M', '1MO': '1M', 'MONTH': '1M',
+	'3M': '3M', '3MO': '3M',
+	'6M': '6M', '6MO': '6M',
+	'YTD': 'YTD',
+	'1Y': '1Y', 'YEAR': '1Y',
+	'5Y': '5Y',
+	'MAX': 'MAX', 'ALL': 'MAX',
+};
+
+const CRYPTO_MAP: Record<string, string> = {
+	BTC: 'BTC-USD',
+	ETH: 'ETH-USD',
+	DOGE: 'DOGE-USD',
+	ADA: 'ADA-USD',
+	SOL: 'SOL-USD',
+	XRP: 'XRP-USD',
+};
+
+const DEFAULT_SETTINGS: StockPluginSettings = {
+	autoChart: true,
+	defaultRange: '1D',
+	defaultType: 'area',
+	showExtended: true,
+};
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+let gradientCounter = 0;
+
+/* ------------------------------------------------------------------ */
+/* Helpers                                                             */
+/* ------------------------------------------------------------------ */
+
+function rangeLabel(r: RangeKey): string {
+	return r === 'MAX' ? 'Max' : r;
+}
+
+function parseRange(raw: string | undefined): RangeKey | undefined {
+	if (!raw) return undefined;
+	const key = raw.trim().toUpperCase().replace(/\s+/g, '');
+	return RANGE_ALIASES[key];
+}
+
+function parseKeyValues(source: string): Record<string, string> {
+	const out: Record<string, string> = {};
+	for (const rawLine of source.split('\n')) {
+		const idx = rawLine.indexOf(':');
+		if (idx < 1) continue;
+		const key = rawLine.slice(0, idx).trim().toLowerCase();
+		const value = rawLine.slice(idx + 1).trim();
+		if (key) out[key] = value;
+	}
+	return out;
+}
+
+/** Returns the text of a line, or '' if the line doesn't exist (e.g. the line below the last one). */
+function lineAt(editor: Editor, n: number): string {
+	return n >= 0 && n < editor.lineCount() ? editor.getLine(n) : '';
+}
+
+function cleanSymbol(raw: string): string {
+	return raw.replace(/^\$/, '').trim().toUpperCase();
+}
+
+function isValidSymbol(sym: string): boolean {
+	return /^[A-Z0-9.^=-]{1,15}$/.test(sym);
+}
+
+function normalizeSymbol(symbol: string): string {
+	return CRYPTO_MAP[symbol] ?? symbol;
+}
+
+function fmtNumber(v: number): string {
+	const abs = Math.abs(v);
+	const digits = abs >= 1000 ? 0 : abs >= 1 ? 2 : 4;
+	return v.toLocaleString(undefined, { minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
+
+function fmtMoney(v: number, currency: string | undefined): string {
+	const digits = Math.abs(v) < 1 ? 4 : 2;
+	try {
+		return new Intl.NumberFormat(undefined, {
+			style: 'currency',
+			currency: currency ?? 'USD',
+			minimumFractionDigits: digits,
+			maximumFractionDigits: digits,
+		}).format(v);
+	} catch {
+		return fmtNumber(v);
+	}
+}
+
+function fmtVolume(v: number): string {
+	return new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 2 }).format(v);
+}
+
+function fmtDate(ts: number, range: RangeKey, tz: string | undefined, full: boolean): string {
+	const d = new Date(ts * 1000);
+	let opts: Intl.DateTimeFormatOptions;
+	if (range === '1D' || range === '24H') {
+		opts = full
+			? { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }
+			: { hour: 'numeric', minute: '2-digit' };
+	} else if (range === '5D') {
+		opts = full
+			? { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }
+			: { weekday: 'short', hour: 'numeric' };
+	} else if (range === '5Y' || range === 'MAX') {
+		opts = full
+			? { month: 'short', day: 'numeric', year: 'numeric' }
+			: { month: 'short', year: 'numeric' };
+	} else {
+		opts = full
+			? { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }
+			: { month: 'short', day: 'numeric' };
+	}
+	try {
+		return new Intl.DateTimeFormat(undefined, { ...opts, timeZone: tz }).format(d);
+	} catch {
+		return new Intl.DateTimeFormat(undefined, opts).format(d);
+	}
+}
+
+function chartTimeZone(meta: YahooMeta): string | undefined {
+	// Crypto trades 24/7, so local time is more useful than the exchange zone.
+	if (meta.instrumentType === 'CRYPTOCURRENCY') return undefined;
+	return meta.exchangeTimezoneName;
+}
+
+function svgEl<K extends keyof SVGElementTagNameMap>(
+	parent: Element,
+	tag: K,
+	attrs: Record<string, string | number> = {},
+	cls?: string
+): SVGElementTagNameMap[K] {
+	const el = parent.ownerDocument.createElementNS(SVG_NS, tag);
+	for (const [k, v] of Object.entries(attrs)) {
+		el.setAttribute(k, String(v));
+	}
+	if (cls) el.setAttribute('class', cls);
+	parent.appendChild(el);
+	return el;
+}
+
+function computeChange(data: ChartData, range: RangeKey) {
+	const pts = data.points;
+	const last = data.meta.regularMarketPrice ?? pts[pts.length - 1].c;
+	const base =
+		range === '1D'
+			? data.meta.chartPreviousClose ?? data.meta.previousClose ?? pts[0].c
+			: pts[0].c;
+	const change = last - base;
+	const pct = base !== 0 ? (change / base) * 100 : 0;
+	return { last, base, change, pct };
+}
+
+function parseChartConfig(source: string): ChartConfig | string {
+	const kv = parseKeyValues(source);
+	const symbol = cleanSymbol(kv['symbol'] ?? kv['ticker'] ?? '');
+	if (!isValidSymbol(symbol)) {
+		return 'Add a line like "symbol: AAPL" to show a chart.';
+	}
+	const apiSymbol = normalizeSymbol(symbol);
+	const isCrypto = apiSymbol.endsWith('-USD');
+
+	const range = parseRange(kv['range']) ?? '1D';
+
+	let ranges: RangeKey[] = isCrypto ? ['24H', ...DEFAULT_RANGES] : [...DEFAULT_RANGES];
+	if (kv['ranges']) {
+		const parsed = kv['ranges']
+			.split(/[,\s]+/)
+			.map((r) => parseRange(r))
+			.filter((r): r is RangeKey => r !== undefined);
+		if (parsed.length > 0) ranges = parsed;
+	}
+	if (!ranges.includes(range)) ranges = [range, ...ranges];
+
+	const typeRaw = (kv['type'] ?? 'area').toLowerCase();
+	const type: ChartType = typeRaw.startsWith('candle') ? 'candle' : typeRaw === 'line' ? 'line' : 'area';
+
+	const heightRaw = parseInt(kv['height'] ?? '', 10);
+	const height = Number.isFinite(heightRaw) ? Math.min(500, Math.max(120, heightRaw)) : 220;
+
+	return {
+		displaySymbol: symbol,
+		apiSymbol,
+		range,
+		ranges,
+		type,
+		volume: (kv['volume'] ?? 'true').toLowerCase() !== 'false',
+		extended: (kv['extended'] ?? 'true').toLowerCase() !== 'false',
+		height,
+	};
+}
+
+function parseSparkConfig(source: string): SparkConfig | string {
+	const kv = parseKeyValues(source);
+	const symbols = (kv['symbols'] ?? kv['symbol'] ?? '')
+		.split(/[,\s]+/)
+		.map(cleanSymbol)
+		.filter((s) => isValidSymbol(s))
+		.slice(0, 25);
+	if (symbols.length === 0) {
+		return 'Add a line like "symbols: AAPL, MSFT, BTC" to show sparklines.';
+	}
+	return { symbols, range: parseRange(kv['range']) ?? '1D' };
+}
+
+/* ------------------------------------------------------------------ */
+/* Full interactive chart block                                        */
+/* ------------------------------------------------------------------ */
+
+class StockChartBlock extends MarkdownRenderChild {
+	private range: RangeKey;
+	private type: ChartType;
+	private data: ChartData | null = null;
+	private loading = false;
+
+	private nameEl!: HTMLElement;
+	private priceEl!: HTMLElement;
+	private changeEl!: HTMLElement;
+	private extEl!: HTMLElement;
+	private bodyEl!: HTMLElement;
+	private footEl!: HTMLElement;
+	private rangeBtns = new Map<RangeKey, HTMLButtonElement>();
+	private typeBtns = new Map<ChartType, HTMLButtonElement>();
+
+	constructor(
+		containerEl: HTMLElement,
+		private plugin: StockPricePlugin,
+		private cfg: ChartConfig
+	) {
+		super(containerEl);
+		this.range = cfg.range;
+		this.type = cfg.type;
+	}
+
+	onload() {
+		const el = this.containerEl;
+		el.addClass('stp-chart');
+
+		const head = el.createDiv({ cls: 'stp-head' });
+		const titleWrap = head.createDiv({ cls: 'stp-title-wrap' });
+		titleWrap.createSpan({ cls: 'stp-symbol', text: this.cfg.displaySymbol });
+		this.nameEl = titleWrap.createSpan({ cls: 'stp-name' });
+		const priceWrap = head.createDiv({ cls: 'stp-price-wrap' });
+		this.priceEl = priceWrap.createSpan({ cls: 'stp-price', text: '…' });
+		this.changeEl = priceWrap.createSpan({ cls: 'stp-change' });
+
+		this.extEl = el.createDiv({ cls: 'stp-ext-note' });
+
+		const bar = el.createDiv({ cls: 'stp-bar' });
+		const rangeWrap = bar.createDiv({ cls: 'stp-ranges' });
+		for (const r of this.cfg.ranges) {
+			const btn = rangeWrap.createEl('button', { cls: 'stp-btn', text: rangeLabel(r) });
+			this.registerDomEvent(btn, 'click', () => {
+				this.range = r;
+				this.syncButtons();
+				void this.loadData();
+			});
+			this.rangeBtns.set(r, btn);
+		}
+		const typeWrap = bar.createDiv({ cls: 'stp-types' });
+		const types: [ChartType, string][] = [['line', 'Line'], ['area', 'Area'], ['candle', 'Candles']];
+		for (const [t, label] of types) {
+			const btn = typeWrap.createEl('button', { cls: 'stp-btn', text: label });
+			this.registerDomEvent(btn, 'click', () => {
+				this.type = t;
+				this.syncButtons();
+				this.draw();
+			});
+			this.typeBtns.set(t, btn);
+		}
+
+		this.bodyEl = el.createDiv({ cls: 'stp-body' });
+		this.footEl = el.createDiv({ cls: 'stp-foot' });
+		this.syncButtons();
+		void this.loadData();
+
+		this.registerInterval(
+			window.setInterval(() => {
+				if (this.containerEl.isConnected) {
+					void this.loadData();
+				}
+			}, UPDATE_INTERVAL)
+		);
+	}
+
+	private syncButtons() {
+		this.rangeBtns.forEach((btn, key) => btn.toggleClass('is-active', key === this.range));
+		this.typeBtns.forEach((btn, key) => btn.toggleClass('is-active', key === this.type));
+	}
+
+	private async loadData() {
+		if (this.loading) return;
+		this.loading = true;
+		this.bodyEl.addClass('stp-loading');
+		try {
+			this.data = await this.plugin.fetchChart(this.cfg.apiSymbol, this.range, this.cfg.extended);
+			this.draw();
+			const hasExt = this.data.points.some((p) => p.s !== 'regular');
+			this.footEl.setText(
+				`Yahoo Finance · may be delayed${hasExt ? ' · gray = pre-market / after hours' : ''} · updated ${new Date().toLocaleTimeString()}`
+			);
+		} catch (error) {
+			console.error(`Chart error for ${this.cfg.apiSymbol}:`, error);
+			this.data = null;
+			this.bodyEl.empty();
+			this.bodyEl.createDiv({
+				cls: 'stp-msg',
+				text: `Couldn't load ${this.cfg.displaySymbol}. Check the symbol and your connection.`,
+			});
+			this.priceEl.setText('—');
+			this.changeEl.setText('');
+		} finally {
+			this.loading = false;
+			this.bodyEl.removeClass('stp-loading');
+		}
+	}
+
+	private draw() {
+		const d = this.data;
+		if (!d) return;
+		const pts = d.points;
+		const n = pts.length;
+		const body = this.bodyEl;
+		body.empty();
+
+		this.nameEl.setText(d.meta.longName ?? d.meta.shortName ?? '');
+
+		if (n < 2) {
+			this.extEl.setText('');
+			this.priceEl.setText('—');
+			this.changeEl.setText('');
+			body.createDiv({
+				cls: 'stp-msg',
+				text: 'No chart data for this range. The market may be closed.',
+			});
+			return;
+		}
+
+		const currency = d.meta.currency;
+		const { last, base, change, pct } = computeChange(d, this.range);
+		const up = change >= 0;
+		this.containerEl.toggleClass('stp-up', up);
+		this.containerEl.toggleClass('stp-down', !up);
+		this.priceEl.setText(fmtMoney(last, currency));
+		const sign = up ? '+' : '';
+		this.changeEl.setText(`${sign}${fmtNumber(change)} (${sign}${pct.toFixed(2)}%)`);
+		const lastPt = pts[n - 1];
+		if (lastPt.s !== 'regular') {
+			const diff = lastPt.c - last;
+			const dp = last !== 0 ? (diff / last) * 100 : 0;
+			const sg = diff >= 0 ? '+' : '';
+			this.extEl.setText(
+				`${lastPt.s === 'pre' ? 'Pre-market' : 'After hours'}: ${fmtMoney(lastPt.c, currency)}  ${sg}${diff.toFixed(2)} (${sg}${dp.toFixed(2)}%)`
+			);
+		} else {
+			this.extEl.setText('');
+		}
+
+		/* ---- geometry ---- */
+		const W = 640;
+		const left = 6;
+		const right = 58;
+		const top = 8;
+		const priceH = this.cfg.height;
+		const maxVol = pts.reduce((m, p) => Math.max(m, p.v), 0);
+		const showVol = this.cfg.volume && maxVol > 0;
+		const gap = showVol ? 8 : 0;
+		const volH = showVol ? 44 : 0;
+		const axisH = 22;
+		const H = top + priceH + gap + volH + axisH;
+		const plotW = W - left - right;
+		const candle = this.type === 'candle';
+
+		let lo = Infinity;
+		let hi = -Infinity;
+		for (const p of pts) {
+			lo = Math.min(lo, candle ? p.l : p.c);
+			hi = Math.max(hi, candle ? p.h : p.c);
+		}
+		if (this.range === '1D') {
+			lo = Math.min(lo, base);
+			hi = Math.max(hi, base);
+		}
+		if (hi === lo) {
+			hi += 1;
+			lo -= 1;
+		}
+		const pad = (hi - lo) * 0.06;
+		lo -= pad;
+		hi += pad;
+
+		const x = (i: number) => left + (plotW * (i + 0.5)) / n;
+		const y = (v: number) => top + priceH * (1 - (v - lo) / (hi - lo));
+		const volTop = top + priceH + gap;
+
+		const root = svgEl(body, 'svg', { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'xMidYMid meet' }, 'stp-svg');
+
+		/* ---- grid + y labels ---- */
+		for (let k = 0; k <= 4; k++) {
+			const v = lo + ((hi - lo) * k) / 4;
+			const gy = y(v);
+			svgEl(root, 'line', { x1: left, x2: W - right, y1: gy, y2: gy }, 'stp-grid');
+			const t = svgEl(root, 'text', { x: W - right + 6, y: gy + 4 }, 'stp-axis');
+			t.textContent = fmtNumber(v);
+		}
+
+		/* ---- previous close baseline (1D) ---- */
+		if (this.range === '1D') {
+			const by = y(base);
+			svgEl(root, 'line', { x1: left, x2: W - right, y1: by, y2: by }, 'stp-base');
+		}
+
+		/* ---- extended-hours shading (pre-market / after hours) ---- */
+		const isExt = (i: number) => pts[i].s !== 'regular';
+		const step = plotW / n;
+		let runStart = -1;
+		for (let i = 0; i <= n; i++) {
+			const e = i < n && isExt(i);
+			if (e && runStart < 0) runStart = i;
+			if (!e && runStart >= 0) {
+				const x0 = x(runStart) - step / 2;
+				const x1 = x(i - 1) + step / 2;
+				svgEl(root, 'rect', { x: x0, y: top, width: x1 - x0, height: priceH + gap + volH }, 'stp-ext-bg');
+				runStart = -1;
+			}
+		}
+
+		/* ---- volume ---- */
+		if (showVol) {
+			const bw = Math.max(1, (plotW / n) * 0.7);
+			pts.forEach((p, i) => {
+				if (p.v <= 0) return;
+				const h = Math.max(1, (volH * p.v) / maxVol);
+				const volCls = isExt(i) ? 'stp-vol stp-vol-ext' : p.c >= p.o ? 'stp-vol stp-vol-up' : 'stp-vol stp-vol-down';
+				svgEl(root, 'rect', { x: x(i) - bw / 2, y: volTop + volH - h, width: bw, height: h }, volCls);
+			});
+		}
+
+		/* ---- price series ---- */
+		if (candle) {
+			const bw = Math.max(1, Math.min(10, (plotW / n) * 0.7));
+			pts.forEach((p, i) => {
+				const cls = isExt(i) ? 'stp-c-ext' : p.c >= p.o ? 'stp-c-up' : 'stp-c-down';
+				const cx = x(i);
+				svgEl(root, 'line', { x1: cx, x2: cx, y1: y(p.h), y2: y(p.l) }, `stp-wick ${cls}`);
+				const yo = y(p.o);
+				const yc = y(p.c);
+				svgEl(root, 'rect', {
+					x: cx - bw / 2,
+					y: Math.min(yo, yc),
+					width: bw,
+					height: Math.max(1, Math.abs(yo - yc)),
+				}, `stp-body-c ${cls}`);
+			});
+		} else {
+			const pathFor = (from: number, to: number) => {
+				let d = '';
+				for (let i = from; i <= to; i++) {
+					d += `${i === from ? 'M' : 'L'}${x(i).toFixed(1)} ${y(pts[i].c).toFixed(1)} `;
+				}
+				return d.trim();
+			};
+			// split into runs of regular vs extended-hours points
+			const segs: { ext: boolean; from: number; to: number }[] = [];
+			let segStart = 0;
+			for (let i = 1; i <= n; i++) {
+				if (i === n || isExt(i) !== isExt(segStart)) {
+					segs.push({ ext: isExt(segStart), from: segStart === 0 ? 0 : segStart - 1, to: i - 1 });
+					segStart = i;
+				}
+			}
+			let gradReg = '';
+			let gradExt = '';
+			if (this.type === 'area') {
+				const defs = svgEl(root, 'defs');
+				const makeGrad = (cls: string) => {
+					const id = `stp-grad-${++gradientCounter}`;
+					const g = svgEl(defs, 'linearGradient', { id, x1: 0, y1: 0, x2: 0, y2: 1 });
+					svgEl(g, 'stop', { offset: '0%' }, `${cls}-top`);
+					svgEl(g, 'stop', { offset: '100%' }, `${cls}-bottom`);
+					return id;
+				};
+				gradReg = makeGrad('stp-grad');
+				gradExt = makeGrad('stp-grad-ext');
+			}
+			const bottom = top + priceH;
+			for (const sg of segs) {
+				const d = pathFor(sg.from, sg.to);
+				if (this.type === 'area') {
+					svgEl(root, 'path', {
+						d: `${d} L${x(sg.to).toFixed(1)} ${bottom} L${x(sg.from).toFixed(1)} ${bottom} Z`,
+						fill: `url(#${sg.ext ? gradExt : gradReg})`,
+					}, 'stp-area');
+				}
+				svgEl(root, 'path', { d }, sg.ext ? 'stp-line stp-ext' : 'stp-line');
+			}
+		}
+
+		/* ---- x labels ---- */
+		const tz = chartTimeZone(d.meta);
+		for (let k = 0; k < 5; k++) {
+			const i = Math.round((k * (n - 1)) / 4);
+			const anchor = k === 0 ? 'start' : k === 4 ? 'end' : 'middle';
+			const tx = k === 0 ? left : k === 4 ? W - right : x(i);
+			const t = svgEl(root, 'text', { x: tx, y: H - 6, 'text-anchor': anchor }, 'stp-axis');
+			t.textContent = fmtDate(pts[i].t, this.range, tz, false);
+		}
+
+		/* ---- hover ---- */
+		const cross = svgEl(root, 'line', { y1: top, y2: top + priceH }, 'stp-cross stp-hidden');
+		const dot = svgEl(root, 'circle', { r: 4 }, 'stp-dot stp-hidden');
+		const tip = svgEl(root, 'g', {}, 'stp-tip stp-hidden');
+		const tipBg = svgEl(tip, 'rect', { width: 178, height: 60, rx: 4 }, 'stp-tip-bg');
+		const tipLines = [0, 1, 2, 3].map((k) => svgEl(tip, 'text', { x: 8, y: 16 + k * 14 }, 'stp-tip-text'));
+		const hit = svgEl(root, 'rect', {
+			x: left,
+			y: top,
+			width: plotW,
+			height: priceH + gap + volH,
+		}, 'stp-hit');
+
+		const show = (i: number) => {
+			const p = pts[i];
+			const cx = x(i);
+			cross.setAttribute('x1', String(cx));
+			cross.setAttribute('x2', String(cx));
+			dot.setAttribute('cx', String(cx));
+			dot.setAttribute('cy', String(y(p.c)));
+
+			const sessionLabel = p.s === 'pre' ? ' · Pre-market' : p.s === 'post' ? ' · After hours' : '';
+			const lines: string[] = [fmtDate(p.t, this.range, tz, true) + sessionLabel];
+			if (candle) {
+				lines.push(`O ${fmtNumber(p.o)}   H ${fmtNumber(p.h)}`);
+				lines.push(`L ${fmtNumber(p.l)}   C ${fmtNumber(p.c)}`);
+			} else {
+				lines.push(`Price ${fmtNumber(p.c)}`);
+			}
+			if (p.v > 0) lines.push(`Vol ${fmtVolume(p.v)}`);
+
+			tipLines.forEach((t, k) => {
+				t.textContent = lines[k] ?? '';
+			});
+			tipBg.setAttribute('height', String(10 + lines.length * 14));
+			const tx = cx + 12 + 178 > W - right ? cx - 12 - 178 : cx + 12;
+			tip.setAttribute('transform', `translate(${tx.toFixed(1)} ${top + 4})`);
+
+			cross.classList.remove('stp-hidden');
+			dot.classList.remove('stp-hidden');
+			tip.classList.remove('stp-hidden');
+		};
+		const hide = () => {
+			cross.classList.add('stp-hidden');
+			dot.classList.add('stp-hidden');
+			tip.classList.add('stp-hidden');
+		};
+		const onMove = (evt: PointerEvent) => {
+			const box = root.getBoundingClientRect();
+			if (box.width === 0) return;
+			const px = (evt.clientX - box.left) * (W / box.width);
+			const i = Math.min(n - 1, Math.max(0, Math.floor(((px - left) / plotW) * n)));
+			show(i);
+		};
+		hit.addEventListener('pointermove', onMove);
+		hit.addEventListener('pointerdown', onMove);
+		hit.addEventListener('pointerleave', hide);
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/* Sparkline list block                                                */
+/* ------------------------------------------------------------------ */
+
+interface SparkRow {
+	price: HTMLElement;
+	change: HTMLElement;
+	spark: HTMLElement;
+}
+
+class StockSparklineBlock extends MarkdownRenderChild {
+	private rows: SparkRow[] = [];
+
+	constructor(
+		containerEl: HTMLElement,
+		private plugin: StockPricePlugin,
+		private cfg: SparkConfig
+	) {
+		super(containerEl);
+	}
+
+	onload() {
+		const el = this.containerEl;
+		el.addClass('stp-spark');
+		const table = el.createEl('table', { cls: 'stp-table' });
+		const head = table.createEl('thead').createEl('tr');
+		head.createEl('th', { text: 'Symbol' });
+		head.createEl('th', { text: 'Price', cls: 'stp-num' });
+		head.createEl('th', { text: rangeLabel(this.cfg.range), cls: 'stp-num' });
+		head.createEl('th', { text: '' });
+		const tbody = table.createEl('tbody');
+		for (const sym of this.cfg.symbols) {
+			const tr = tbody.createEl('tr');
+			tr.createEl('td', { text: sym, cls: 'stp-symbol' });
+			this.rows.push({
+				price: tr.createEl('td', { text: '…', cls: 'stp-num' }),
+				change: tr.createEl('td', { cls: 'stp-num' }),
+				spark: tr.createEl('td', { cls: 'stp-spark-cell' }),
+			});
+		}
+		void this.refresh();
+
+		this.registerInterval(
+			window.setInterval(() => {
+				if (this.containerEl.isConnected) {
+					void this.refresh();
+				}
+			}, UPDATE_INTERVAL)
+		);
+	}
+
+	private async refresh() {
+		await Promise.all(
+			this.cfg.symbols.map(async (sym, i) => {
+				const row = this.rows[i];
+				try {
+					const d = await this.plugin.fetchChart(normalizeSymbol(sym), this.cfg.range, false);
+					if (d.points.length < 2) {
+						row.price.setText('—');
+						row.change.setText('');
+						row.spark.empty();
+						return;
+					}
+					const { last, change, pct } = computeChange(d, this.cfg.range);
+					const up = change >= 0;
+					row.price.setText(fmtMoney(last, d.meta.currency));
+					row.change.setText(`${up ? '+' : ''}${pct.toFixed(2)}%`);
+					row.change.toggleClass('stp-pos', up);
+					row.change.toggleClass('stp-neg', !up);
+					this.drawSpark(row.spark, d.points, up);
+				} catch (error) {
+					console.error(`Sparkline error for ${sym}:`, error);
+					row.price.setText('n/a');
+					row.change.setText('');
+					row.spark.empty();
+				}
+			})
+		);
+	}
+
+	private drawSpark(cell: HTMLElement, pts: ChartPoint[], up: boolean) {
+		cell.empty();
+		const W = 120;
+		const H = 30;
+		const closes = pts.map((p) => p.c);
+		let lo = Math.min(...closes);
+		let hi = Math.max(...closes);
+		if (hi === lo) {
+			hi += 1;
+			lo -= 1;
+		}
+		const root = svgEl(cell, 'svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H }, up ? 'stp-mini stp-up' : 'stp-mini stp-down');
+		const d = closes
+			.map((c, i) => {
+				const px = (W * i) / (closes.length - 1);
+				const py = 2 + (H - 4) * (1 - (c - lo) / (hi - lo));
+				return `${i === 0 ? 'M' : 'L'}${px.toFixed(1)} ${py.toFixed(1)}`;
+			})
+			.join(' ');
+		svgEl(root, 'path', { d }, 'stp-line');
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/* Settings tab                                                        */
+/* ------------------------------------------------------------------ */
+
+class StockSettingTab extends PluginSettingTab {
+	constructor(app: App, private plugin: StockPricePlugin) {
+		super(app, plugin);
+	}
+
+	display(): void {
+		const { containerEl } = this;
+		containerEl.empty();
+
+		new Setting(containerEl)
+			.setName('Show chart under quotes')
+			.setDesc('When you type a $ticker and press space, also add a live chart below the quote line.')
+			.addToggle((toggle) =>
+				toggle.setValue(this.plugin.settings.autoChart).onChange(async (value) => {
+					this.plugin.settings.autoChart = value;
+					await this.plugin.saveSettings();
+				})
+			);
+
+		new Setting(containerEl)
+			.setName('Show pre-market and after-hours')
+			.setDesc('Include extended-hours trading on 1D and 5D charts, shown in gray.')
+			.addToggle((toggle) =>
+				toggle.setValue(this.plugin.settings.showExtended).onChange(async (value) => {
+					this.plugin.settings.showExtended = value;
+					await this.plugin.saveSettings();
+				})
+			);
+
+		new Setting(containerEl)
+			.setName('Default chart range')
+			.setDesc('The range new charts start on. You can still switch ranges on the chart itself.')
+			.addDropdown((dropdown) => {
+				for (const r of DEFAULT_RANGES) {
+					dropdown.addOption(r, rangeLabel(r));
+				}
+				dropdown.setValue(this.plugin.settings.defaultRange).onChange(async (value) => {
+					this.plugin.settings.defaultRange = value as RangeKey;
+					await this.plugin.saveSettings();
+				});
+			});
+
+		new Setting(containerEl)
+			.setName('Default chart style')
+			.addDropdown((dropdown) => {
+				dropdown.addOption('area', 'Area');
+				dropdown.addOption('line', 'Line');
+				dropdown.addOption('candle', 'Candles');
+				dropdown.setValue(this.plugin.settings.defaultType).onChange(async (value) => {
+					this.plugin.settings.defaultType = value as ChartType;
+					await this.plugin.saveSettings();
+				});
+			});
+	}
+}
+
+/* ------------------------------------------------------------------ */
+/* Plugin                                                              */
+/* ------------------------------------------------------------------ */
+
 export default class StockPricePlugin extends Plugin {
-    private stockCache: Map<string, { data: StockData; timestamp: number }> = new Map();
-    private trackedStocks: Map<string, StockLineInfo[]> = new Map();
-    private updateInterval: number | null = null;
-    private readonly CACHE_DURATION = 60000; // 1 minute
-    private readonly UPDATE_INTERVAL = 60000; // Update every 1 minute
+	private stockCache: Map<string, { data: StockData; timestamp: number }> = new Map();
+	private chartCache: Map<string, { data: ChartData; timestamp: number }> = new Map();
+	settings: StockPluginSettings = { ...DEFAULT_SETTINGS };
 
-    async onload() {
-        console.log('Loading Stock Price Plugin');
+	async onload() {
+		// Core feature first: $TICKER + space quotes. Nothing below can stop this from loading.
+		const doc = typeof activeDocument === 'undefined' ? window.document : activeDocument;
+		this.registerDomEvent(doc, 'keydown', (evt: KeyboardEvent) => {
+			if (evt.key === ' ') {
+				const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+				if (view) {
+					void this.handleKeyPress(view.editor);
+				}
+			}
+		});
 
-        this.registerDomEvent(document, 'keydown', (evt: KeyboardEvent) => {
-            if (evt.key === ' ') {
-                const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-                if (view) {
-                    this.handleKeyPress(view.editor);
-                }
-            }
-        });
+		// Refresh inline quote lines every minute
+		this.registerInterval(
+			window.setInterval(() => {
+				void this.updateAllStocks();
+			}, UPDATE_INTERVAL)
+		);
 
-        // Start auto-update interval
-        this.startAutoUpdate();
-        
-        // Initial scan when file is opened
-        this.registerEvent(
-            this.app.workspace.on('file-open', () => {
-                setTimeout(() => this.updateAllStocks(), 1000);
-            })
-        );
-        
-        // Initial scan on plugin load
-        setTimeout(() => this.updateAllStocks(), 2000);
-    }
+		// Refresh when a file is opened
+		this.registerEvent(
+			this.app.workspace.on('file-open', () => {
+				window.setTimeout(() => {
+					void this.updateAllStocks();
+				}, 1000);
+			})
+		);
 
-    private startAutoUpdate() {
-        this.updateInterval = window.setInterval(() => {
-            this.updateAllStocks();
-        }, this.UPDATE_INTERVAL);
+		// Initial scan on plugin load
+		window.setTimeout(() => {
+			void this.updateAllStocks();
+		}, 2000);
 
-        this.registerInterval(this.updateInterval);
-    }
+		// Optional features start separately so one failure can't take the plugin down.
+		await this.startOptional('settings', async () => {
+			await this.loadSettings();
+			this.addSettingTab(new StockSettingTab(this.app, this));
+		});
 
-    private async updateAllStocks() {
-        const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-        if (!view) return;
+		await this.startOptional('charts', () => {
+			// ```stock-chart blocks
+			this.registerMarkdownCodeBlockProcessor('stock-chart', (source, el, ctx) => {
+				const cfg = parseChartConfig(source);
+				if (typeof cfg === 'string') {
+					el.createDiv({ cls: 'stp-msg', text: cfg });
+					return;
+				}
+				ctx.addChild(new StockChartBlock(el, this, cfg));
+			});
 
-        const editor = view.editor;
-        
-        // Find all stock symbols in the current document
-        const totalLines = editor.lineCount();
-        const stocksToUpdate: StockLineInfo[] = [];
+			// ```stock-sparkline blocks
+			this.registerMarkdownCodeBlockProcessor('stock-sparkline', (source, el, ctx) => {
+				const cfg = parseSparkConfig(source);
+				if (typeof cfg === 'string') {
+					el.createDiv({ cls: 'stp-msg', text: cfg });
+					return;
+				}
+				ctx.addChild(new StockSparklineBlock(el, this, cfg));
+			});
+		});
 
-        for (let i = 0; i < totalLines; i++) {
-            const line = editor.getLine(i);
-            const match = line.match(/\$([A-Z\-]{1,10})\b/);
-            
-            if (match) {
-                const displaySymbol = match[1];
-                const apiSymbol = this.normalizeSymbol(displaySymbol);
-                const nextLine = i + 1;
-                const nextLineText = editor.getLine(nextLine);
-                
-                // Check if there's already stock data on the next line
-                if (nextLineText && (nextLineText.includes('🟢') || nextLineText.includes('🔴'))) {
-                    stocksToUpdate.push({ symbol: apiSymbol, line: i });
-                }
-            }
-        }
+		await this.startOptional('commands', () => {
+			this.addCommand({
+				id: 'insert-chart',
+				name: 'Insert stock chart',
+				editorCallback: (editor: Editor) => {
+					const selected = cleanSymbol(editor.getSelection());
+					const symbol = isValidSymbol(selected) ? selected : 'AAPL';
+					editor.replaceSelection('```stock-chart\nsymbol: ' + symbol + '\nrange: 1D\ntype: area\n```\n');
+				},
+			});
 
-        // Update each stock
-        for (const stockInfo of stocksToUpdate) {
-            await this.updateStockDisplay(editor, stockInfo.symbol, stockInfo.line);
-        }
-    }
+			this.addCommand({
+				id: 'insert-sparklines',
+				name: 'Insert stock sparkline list',
+				editorCallback: (editor: Editor) => {
+					editor.replaceSelection('```stock-sparkline\nsymbols: AAPL, MSFT, BTC\nrange: 1D\n```\n');
+				},
+			});
+		});
+	}
 
-    private normalizeSymbol(symbol: string): string {
-        // Convert common crypto symbols to Yahoo Finance format
-        const cryptoMap: { [key: string]: string } = {
-            'BTC': 'BTC-USD',
-            'ETH': 'ETH-USD',
-            'DOGE': 'DOGE-USD',
-            'ADA': 'ADA-USD',
-            'SOL': 'SOL-USD',
-            'XRP': 'XRP-USD'
-        };
-        
-        return cryptoMap[symbol] || symbol;
-    }
+	private async startOptional(label: string, setup: () => void | Promise<void>) {
+		try {
+			await setup();
+		} catch (error) {
+			const reason = error instanceof Error ? error.message : String(error);
+			console.error(`Stock Price Tracker: ${label} failed to start`, error);
+			new Notice(`Stock Price Tracker: ${label} failed to start (${reason}). Quotes still work.`);
+		}
+	}
 
-    private async handleKeyPress(editor: Editor) {
-        const cursor = editor.getCursor();
-        const line = editor.getLine(cursor.line);
-        
-        const textBeforeCursor = line.substring(0, cursor.ch);
-        const match = textBeforeCursor.match(/\$([A-Z\-]{1,10})$/);
-        
-        if (match) {
-            const displaySymbol = match[1];
-            const apiSymbol = this.normalizeSymbol(displaySymbol);
-            
-            const nextLine = cursor.line + 1;
-            const nextLineText = editor.getLine(nextLine);
-            
-            if (nextLineText && nextLineText.includes('Ask:')) {
-                return;
-            }
-            
-            await this.fetchAndDisplayStock(editor, displaySymbol, apiSymbol, cursor.line);
-        }
-    }
+	async loadSettings() {
+		const saved = (await this.loadData()) as Partial<StockPluginSettings> | null;
+		this.settings = { ...DEFAULT_SETTINGS, ...saved };
+	}
 
-    private getTimestamp(): string {
-        const now = new Date();
-        const hours = now.getHours();
-        const minutes = now.getMinutes().toString().padStart(2, '0');
-        const seconds = now.getSeconds().toString().padStart(2, '0');
-        const ampm = hours >= 12 ? 'PM' : 'AM';
-        const displayHours = hours % 12 || 12;
-        return `${displayHours}:${minutes}:${seconds} ${ampm}`;
-    }
+	async saveSettings() {
+		await this.saveData(this.settings);
+	}
 
-    private async fetchAndDisplayStock(editor: Editor, displaySymbol: string, apiSymbol: string, line: number) {
-        try {
-            const stockData = await this.fetchStockData(apiSymbol);
-            
-            if (stockData) {
-                const changeSign = stockData.change >= 0 ? '+' : '';
-                const changeEmoji = stockData.change >= 0 ? '🟢' : '🔴';
-                const timestamp = this.getTimestamp();
-                const stockInfo = `${changeEmoji} **${displaySymbol}**: $${stockData.price.toFixed(2)} | Bid: $${stockData.bid.toFixed(2)} | Ask: $${stockData.ask.toFixed(2)} | ${changeSign}${stockData.change.toFixed(2)} (${changeSign}${stockData.changePercent.toFixed(2)}%) | ⏰ ${timestamp}`;
-                
-                const nextLine = line + 1;
-                const nextLineText = editor.getLine(nextLine);
-                
-                if (!nextLineText || !nextLineText.includes('Ask:')) {
-                    editor.replaceRange('\n' + stockInfo, { line: line, ch: editor.getLine(line).length });
-                }
-            }
-        } catch (error) {
-            new Notice(`Failed to fetch stock data for ${displaySymbol}`);
-            console.error('Stock fetch error:', error);
-        }
-    }
+	/* ---------------- inline $TICKER quotes ---------------- */
 
-    private async updateStockDisplay(editor: Editor, apiSymbol: string, line: number) {
-        try {
-            // Clear cache to force fresh data
-            this.stockCache.delete(apiSymbol);
-            
-            const stockData = await this.fetchStockData(apiSymbol);
-            
-            if (stockData) {
-                // Get the display symbol from the line
-                const lineText = editor.getLine(line);
-                const match = lineText.match(/\$([A-Z\-]{1,10})\b/);
-                const displaySymbol = match ? match[1] : apiSymbol;
-                
-                const changeSign = stockData.change >= 0 ? '+' : '';
-                const changeEmoji = stockData.change >= 0 ? '🟢' : '🔴';
-                const timestamp = this.getTimestamp();
-                const stockInfo = `${changeEmoji} **${displaySymbol}**: $${stockData.price.toFixed(2)} | Bid: $${stockData.bid.toFixed(2)} | Ask: $${stockData.ask.toFixed(2)} | ${changeSign}${stockData.change.toFixed(2)} (${changeSign}${stockData.changePercent.toFixed(2)}%) | ⏰ ${timestamp}`;
-                
-                const nextLine = line + 1;
-                const currentNextLine = editor.getLine(nextLine);
-                
-                // Replace the existing stock info line
-                if (currentNextLine && currentNextLine.includes('🟢') || currentNextLine && currentNextLine.includes('🔴')) {
-                    editor.replaceRange(stockInfo, 
-                        { line: nextLine, ch: 0 },
-                        { line: nextLine, ch: currentNextLine.length }
-                    );
-                }
-            }
-        } catch (error) {
-            console.error('Stock update error:', error);
-        }
-    }
+	private async updateAllStocks() {
+		const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+		if (!view) return;
 
-    private async fetchStockData(symbol: string): Promise<StockData | null> {
-        const cached = this.stockCache.get(symbol);
-        if (cached && Date.now() - cached.timestamp < this.CACHE_DURATION) {
-            return cached.data;
-        }
+		const editor = view.editor;
+		const totalLines = editor.lineCount();
+		const stocksToUpdate: StockLineInfo[] = [];
 
-        try {
-            const url = `https://query1.finance.yahoo.com/v8/finance/chart/${symbol}`;
-            
-            const response = await requestUrl({
-                url: url,
-                method: 'GET',
-                headers: {
-                    'User-Agent': 'Mozilla/5.0'
-                }
-            });
-            
-            const data = response.json;
-            
-            if (data.chart.error) {
-                throw new Error(data.chart.error.description);
-            }
-            
-            const quote = data.chart.result[0].meta;
-            
-            const stockData: StockData = {
-                symbol: symbol,
-                price: quote.regularMarketPrice,
-                bid: quote.bid || quote.regularMarketPrice,
-                ask: quote.ask || quote.regularMarketPrice,
-                change: quote.regularMarketPrice - quote.previousClose,
-                changePercent: ((quote.regularMarketPrice - quote.previousClose) / quote.previousClose) * 100
-            };
-            
-            this.stockCache.set(symbol, {
-                data: stockData,
-                timestamp: Date.now()
-            });
-            
-            return stockData;
-        } catch (error) {
-            console.error(`Error fetching ${symbol}:`, error);
-            return null;
-        }
-    }
+		for (let i = 0; i < totalLines; i++) {
+			const line = editor.getLine(i);
+			const match = line.match(/\$([A-Z-]{1,10})\b/);
 
-    onunload() {
-        console.log('Unloading Stock Price Plugin');
-        if (this.updateInterval) {
-            window.clearInterval(this.updateInterval);
-        }
-    }
+			if (match) {
+				const apiSymbol = normalizeSymbol(match[1]);
+				const nextLineText = lineAt(editor, i + 1);
+
+				// Only refresh if stock data already exists on the next line
+				if (nextLineText && (nextLineText.includes('🟢') || nextLineText.includes('🔴'))) {
+					stocksToUpdate.push({ symbol: apiSymbol, line: i });
+				}
+			}
+		}
+
+		for (const stockInfo of stocksToUpdate) {
+			await this.updateStockDisplay(editor, stockInfo.symbol, stockInfo.line);
+		}
+	}
+
+	private async handleKeyPress(editor: Editor) {
+		try {
+			const cursor = editor.getCursor();
+			const line = editor.getLine(cursor.line);
+
+			const textBeforeCursor = line.substring(0, cursor.ch);
+			const match = textBeforeCursor.match(/\$([A-Z-]{1,10})$/);
+
+			if (match) {
+				const displaySymbol = match[1];
+				const apiSymbol = normalizeSymbol(displaySymbol);
+
+				const nextLineText = lineAt(editor, cursor.line + 1);
+				if (nextLineText.includes('Ask:')) {
+					return;
+				}
+
+				await this.fetchAndDisplayStock(editor, displaySymbol, apiSymbol, cursor.line);
+			}
+		} catch (error) {
+			const reason = error instanceof Error ? error.message : String(error);
+			console.error('Stock Price Tracker keypress error:', error);
+			new Notice(`Stock Price Tracker: something went wrong (${reason})`);
+		}
+	}
+
+	private getTimestamp(): string {
+		const now = new Date();
+		const hours = now.getHours();
+		const minutes = now.getMinutes().toString().padStart(2, '0');
+		const seconds = now.getSeconds().toString().padStart(2, '0');
+		const ampm = hours >= 12 ? 'PM' : 'AM';
+		const displayHours = hours % 12 || 12;
+		return `${displayHours}:${minutes}:${seconds} ${ampm}`;
+	}
+
+	private formatQuoteLine(displaySymbol: string, stockData: StockData): string {
+		const changeSign = stockData.change >= 0 ? '+' : '';
+		const changeEmoji = stockData.change >= 0 ? '🟢' : '🔴';
+		const timestamp = this.getTimestamp();
+		return `${changeEmoji} **${displaySymbol}**: $${stockData.price.toFixed(2)} | Bid: $${stockData.bid.toFixed(2)} | Ask: $${stockData.ask.toFixed(2)} | ${changeSign}${stockData.change.toFixed(2)} (${changeSign}${stockData.changePercent.toFixed(2)}%) | ⏰ ${timestamp}`;
+	}
+
+	private async fetchAndDisplayStock(editor: Editor, displaySymbol: string, apiSymbol: string, line: number) {
+		try {
+			const stockData = await this.fetchStockData(apiSymbol);
+
+			const stockInfo = this.formatQuoteLine(displaySymbol, stockData);
+			const nextLineText = lineAt(editor, line + 1);
+
+			if (!nextLineText.includes('Ask:')) {
+				let insert = '\n' + stockInfo;
+				if (this.settings.autoChart) {
+					insert +=
+						'\n```stock-chart\nsymbol: ' + displaySymbol +
+						'\nrange: ' + this.settings.defaultRange +
+						'\ntype: ' + this.settings.defaultType +
+						(this.settings.showExtended ? '' : '\nextended: false') + '\n```';
+				}
+				editor.replaceRange(insert, { line: line, ch: editor.getLine(line).length });
+			}
+		} catch (error) {
+			const reason = error instanceof Error ? error.message : String(error);
+			new Notice(`Stock Price Tracker: couldn't get ${displaySymbol} (${reason})`);
+			console.error('Stock fetch error:', error);
+		}
+	}
+
+	private async updateStockDisplay(editor: Editor, apiSymbol: string, line: number) {
+		try {
+			// Clear cache to force fresh data
+			this.stockCache.delete(apiSymbol);
+
+			const stockData = await this.fetchStockData(apiSymbol);
+
+			if (stockData) {
+				const lineText = editor.getLine(line);
+				const match = lineText.match(/\$([A-Z-]{1,10})\b/);
+				const displaySymbol = match ? match[1] : apiSymbol;
+				const stockInfo = this.formatQuoteLine(displaySymbol, stockData);
+
+				const nextLine = line + 1;
+				const currentNextLine = lineAt(editor, nextLine);
+
+				// Replace the existing stock info line
+				if (currentNextLine && (currentNextLine.includes('🟢') || currentNextLine.includes('🔴'))) {
+					editor.replaceRange(
+						stockInfo,
+						{ line: nextLine, ch: 0 },
+						{ line: nextLine, ch: currentNextLine.length }
+					);
+				}
+			}
+		} catch (error) {
+			console.error('Stock update error:', error);
+		}
+	}
+
+	private async fetchStockData(symbol: string): Promise<StockData> {
+		const cached = this.stockCache.get(symbol);
+		if (cached && Date.now() - cached.timestamp < CACHE_DURATION) {
+			return cached.data;
+		}
+
+		try {
+			const response = await requestUrl({
+				url: `${YAHOO_CHART_URL}${symbol}`,
+				method: 'GET',
+				headers: { 'User-Agent': 'Mozilla/5.0' },
+			});
+
+			const data = response.json as YahooChartResponse;
+
+			if (data.chart.error) {
+				throw new Error(data.chart.error.description ?? 'Yahoo Finance error');
+			}
+
+			const quote = data.chart.result?.[0]?.meta;
+			if (!quote || quote.regularMarketPrice === undefined) {
+				throw new Error('No quote data returned');
+			}
+
+			const price = quote.regularMarketPrice;
+			const previous = quote.previousClose ?? quote.chartPreviousClose ?? price;
+
+			const stockData: StockData = {
+				symbol: symbol,
+				price: price,
+				bid: quote.bid || price,
+				ask: quote.ask || price,
+				change: price - previous,
+				changePercent: previous !== 0 ? ((price - previous) / previous) * 100 : 0,
+			};
+
+			this.stockCache.set(symbol, { data: stockData, timestamp: Date.now() });
+
+			return stockData;
+		} catch (error) {
+			console.error(`Error fetching ${symbol}:`, error);
+			throw error;
+		}
+	}
+
+	/* ---------------- chart data ---------------- */
+
+	async fetchChart(apiSymbol: string, range: RangeKey, extended: boolean): Promise<ChartData> {
+		const spec = RANGE_SPECS[range];
+		const key = `${apiSymbol}|${range}|${extended}`;
+		const ttl = 55000;
+		const cached = this.chartCache.get(key);
+		if (cached && Date.now() - cached.timestamp < ttl) {
+			return cached.data;
+		}
+
+		let url = `${YAHOO_CHART_URL}${encodeURIComponent(apiSymbol)}?interval=${spec.interval}&includePrePost=${spec.intraday && extended}`;
+		if (spec.hours) {
+			const now = Math.floor(Date.now() / 1000);
+			url += `&period1=${now - spec.hours * 3600}&period2=${now}`;
+		} else {
+			url += `&range=${spec.range}`;
+		}
+
+		const response = await requestUrl({
+			url,
+			method: 'GET',
+			headers: { 'User-Agent': 'Mozilla/5.0' },
+		});
+		const json = response.json as YahooChartResponse;
+
+		if (json.chart.error) {
+			throw new Error(json.chart.error.description ?? 'Yahoo Finance error');
+		}
+		const result = json.chart.result?.[0];
+		if (!result) {
+			throw new Error('No data returned');
+		}
+
+		const q = result.indicators?.quote?.[0];
+		const reg = result.meta.currentTradingPeriod?.regular;
+		const offset = reg?.gmtoffset ?? result.meta.gmtoffset ?? 0;
+		const DAY = 86400;
+		const secOfDay = (t: number) => (((t + offset) % DAY) + DAY) % DAY;
+		const regStart = reg ? secOfDay(reg.start) : 0;
+		const regEnd = reg ? secOfDay(reg.end) : 0;
+		const canClassify =
+			spec.intraday && extended && reg !== undefined &&
+			result.meta.instrumentType !== 'CRYPTOCURRENCY' && regStart < regEnd;
+		const sessionOf = (t: number): Session => {
+			if (!canClassify) return 'regular';
+			const sod = secOfDay(t);
+			if (sod >= regStart && sod < regEnd) return 'regular';
+			return sod < regStart ? 'pre' : 'post';
+		};
+		const stamps = result.timestamp ?? [];
+		const points: ChartPoint[] = [];
+		for (let i = 0; i < stamps.length; i++) {
+			const c = q?.close?.[i];
+			if (c === null || c === undefined || !Number.isFinite(c)) continue;
+			const o = q?.open?.[i] ?? c;
+			points.push({
+				t: stamps[i],
+				o,
+				h: q?.high?.[i] ?? Math.max(o, c),
+				l: q?.low?.[i] ?? Math.min(o, c),
+				c,
+				v: q?.volume?.[i] ?? 0,
+				s: sessionOf(stamps[i]),
+			});
+		}
+
+		const data: ChartData = { meta: result.meta, points };
+		this.chartCache.set(key, { data, timestamp: Date.now() });
+		return data;
+	}
 }

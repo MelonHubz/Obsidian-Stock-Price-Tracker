@@ -1,0 +1,274 @@
+/* Stock Price Tracker */
+
+.stp-chart,
+.stp-spark {
+	--stp-color: var(--text-muted);
+}
+.stp-up {
+	--stp-color: var(--color-green);
+}
+.stp-down {
+	--stp-color: var(--color-red);
+}
+
+/* ---------- chart block ---------- */
+.stp-chart {
+	border: 1px solid var(--background-modifier-border);
+	border-top: 3px solid var(--stp-color);
+	border-radius: var(--radius-m);
+	padding: 12px 14px 8px;
+	margin: 8px 0;
+}
+.stp-head {
+	display: flex;
+	justify-content: space-between;
+	align-items: baseline;
+	gap: 12px;
+	flex-wrap: wrap;
+}
+.stp-title-wrap {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	min-width: 0;
+}
+.stp-symbol {
+	font-weight: 700;
+	font-size: var(--font-ui-large);
+	color: var(--text-normal);
+}
+.stp-name {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.stp-price-wrap {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+}
+.stp-price {
+	font-size: var(--font-ui-large);
+	font-weight: 600;
+	color: var(--text-normal);
+}
+.stp-change {
+	color: var(--stp-color);
+	font-size: var(--font-ui-small);
+	font-weight: 600;
+}
+.stp-bar {
+	display: flex;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin: 8px 0 4px;
+}
+.stp-ranges,
+.stp-types {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 2px;
+}
+.stp-btn {
+	background: transparent;
+	box-shadow: none;
+	border: none;
+	height: auto;
+	padding: 2px 8px;
+	border-radius: var(--radius-s);
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	cursor: pointer;
+}
+.stp-btn:hover {
+	background: var(--background-modifier-hover);
+	color: var(--text-normal);
+}
+.stp-btn.is-active {
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+	font-weight: 600;
+}
+.stp-body.stp-loading {
+	opacity: 0.55;
+}
+.stp-msg {
+	padding: 24px 8px;
+	text-align: center;
+	color: var(--text-muted);
+	font-size: var(--font-ui-small);
+}
+.stp-foot {
+	margin-top: 4px;
+	text-align: right;
+	color: var(--text-faint);
+	font-size: var(--font-ui-smaller);
+}
+
+/* ---------- svg ---------- */
+.stp-svg {
+	display: block;
+	width: 100%;
+	height: auto;
+	touch-action: pan-y;
+}
+.stp-grid {
+	stroke: var(--background-modifier-border);
+	stroke-width: 1;
+}
+.stp-base {
+	stroke: var(--text-faint);
+	stroke-width: 1;
+	stroke-dasharray: 3 3;
+}
+.stp-axis {
+	fill: var(--text-muted);
+	font-size: 11px;
+}
+.stp-line {
+	fill: none;
+	stroke: var(--stp-color);
+	stroke-width: 1.7;
+	stroke-linejoin: round;
+	stroke-linecap: round;
+}
+.stp-area {
+	stroke: none;
+}
+.stp-grad-top {
+	stop-color: var(--stp-color);
+	stop-opacity: 0.38;
+}
+.stp-grad-bottom {
+	stop-color: var(--stp-color);
+	stop-opacity: 0.02;
+}
+.stp-vol {
+	fill-opacity: 0.55;
+}
+.stp-vol-up {
+	fill: var(--color-green);
+}
+.stp-vol-down {
+	fill: var(--color-red);
+}
+.stp-wick {
+	stroke-width: 1;
+}
+.stp-c-up {
+	stroke: var(--color-green);
+	fill: var(--color-green);
+}
+.stp-c-down {
+	stroke: var(--color-red);
+	fill: var(--color-red);
+}
+.stp-hit {
+	fill: transparent;
+	cursor: crosshair;
+}
+.stp-cross {
+	stroke: var(--text-muted);
+	stroke-width: 1;
+	stroke-dasharray: 3 3;
+	pointer-events: none;
+}
+.stp-dot {
+	fill: var(--stp-color);
+	stroke: var(--background-primary);
+	stroke-width: 2;
+	pointer-events: none;
+}
+.stp-tip {
+	pointer-events: none;
+}
+.stp-tip-bg {
+	fill: var(--background-secondary);
+	stroke: var(--background-modifier-border);
+}
+.stp-tip-text {
+	fill: var(--text-normal);
+	font-size: 11px;
+}
+.stp-hidden {
+	display: none;
+}
+
+/* ---------- sparkline list ---------- */
+.stp-table {
+	width: 100%;
+	border-collapse: collapse;
+}
+.stp-table th,
+.stp-table td {
+	padding: 6px 10px;
+	border: none;
+	border-bottom: 1px solid var(--background-modifier-border);
+	vertical-align: middle;
+}
+.stp-table th {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	font-weight: 500;
+	text-align: left;
+}
+.stp-table .stp-num {
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+.stp-table td.stp-symbol {
+	font-size: var(--font-ui-medium);
+}
+.stp-pos {
+	color: var(--color-green);
+}
+.stp-neg {
+	color: var(--color-red);
+}
+.stp-spark-cell {
+	width: 130px;
+	text-align: right;
+}
+.stp-mini {
+	display: block;
+	margin-left: auto;
+}
+
+/* ---------- extended hours (pre-market / after hours) ---------- */
+.stp-ext-note {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	text-align: right;
+	min-height: 0;
+}
+.stp-ext-note:empty {
+	display: none;
+}
+.stp-ext-bg {
+	fill: var(--text-faint);
+	fill-opacity: 0.12;
+	pointer-events: none;
+}
+.stp-line.stp-ext {
+	stroke: var(--text-faint);
+	stroke-width: 1.5;
+}
+.stp-grad-ext-top {
+	stop-color: var(--text-faint);
+	stop-opacity: 0.25;
+}
+.stp-grad-ext-bottom {
+	stop-color: var(--text-faint);
+	stop-opacity: 0.02;
+}
+.stp-vol-ext {
+	fill: var(--text-faint);
+}
+.stp-c-ext {
+	stroke: var(--text-faint);
+	fill: var(--text-faint);
+	fill-opacity: 0.55;
+}

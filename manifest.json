@@ -1,9 +1,9 @@
 {
   "id": "stock-price-tracker",
   "name": "Stock Price Tracker",
-  "version": "1.0.0",
+  "version": "1.3.3",
   "minAppVersion": "0.15.0",
-  "description": "Fetch live stock and crypto prices from Yahoo Finance by typing $SYMBOL (e.g. $TSLA) and pressing space.",
+  "description": "Live stock and crypto prices from Yahoo Finance: type $SYMBOL for a quote, or add interactive charts and sparklines in your notes.",
   "author": "MelonHub",
   "isDesktopOnly": false
 }
