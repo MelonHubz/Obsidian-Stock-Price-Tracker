@@ -28,18 +28,23 @@ Crypto shortcuts: `$BTC`, `$ETH`, `$DOGE`, `$ADA`, `$SOL`, `$XRP` map to their `
 1. Open Obsidian **Settings** (the gear icon at the bottom left, or press `Ctrl+,`).
 2. In the left list, under **Community plugins**, click **Stock Price Tracker**.
    (If you don't see it there, go to **Community plugins → Installed plugins** and click the gear icon next to Stock Price Tracker.)
-3. Switch **Show quotes under tickers** or **Show chart under quotes** on or off.
-   - **Show quotes under tickers** off: typing `$TSLA` + space adds nothing, so you can just type tickers, for example for a `$WATCHLIST`. Quote lines and their charts already in your notes are hidden too.
-   - **Show chart under quotes** off: typing `$TSLA` + space adds only the quote line. Charts already under quotes in your notes are hidden too.
+3. Switch **Show quotes under tickers** and **Show chart under tickers** on or off. They work separately:
 
-Both settings apply right away to every note, old ones included. Turning a setting off only hides the lines; nothing is deleted, and turning it back on shows them again. Charts you add yourself (not directly under a quote line) always stay visible.
+| Quotes | Chart | Typing `$TSLA` + space adds |
+| --- | --- | --- |
+| On | On | the quote line and a chart (default) |
+| On | Off | only the quote line |
+| Off | On | only a chart |
+| Off | Off | nothing, so you can just type tickers, for example for a `$WATCHLIST` |
+
+Both settings also apply right away to every note, old ones included: turning one off hides the quote lines or the charts already under your tickers. Nothing is deleted, and turning it back on shows them again. Charts you add yourself elsewhere (not directly under a ticker) always stay visible.
 
 The same settings page lets you change:
 
 | Setting | What it does |
 | --- | --- |
 | Show quotes under tickers | Adds a quote line under each `$TICKER` you type, and shows existing ones (on by default) |
-| Show chart under quotes | Adds a chart under each new quote, and shows existing ones (on by default) |
+| Show chart under tickers | Adds a chart under each `$TICKER` you type, and shows existing ones (on by default) |
 | Show pre-market and after-hours | Shows extended-hours trading in gray on 1D and 5D charts |
 | Default chart range | The range new charts start on (1D, 5D, 1M, 3M, 6M, YTD, 1Y, 5Y, Max) |
 | Default chart style | Area, Line or Candles |

@@ -529,39 +529,69 @@ function buildQuoteLineDecos(view: EditorView): DecorationSet {
  * While quote lines are hidden (Live Preview only), the cursor skips over them, so you can't
  * end up typing into a line you can't see.
  */
-function hiddenQuoteRanges(view: EditorView, decos: DecorationSet): DecorationSet {
-	const hideQuotes = document.body.hasClass(HIDE_QUOTES_CLASS);
-	const hideCharts = document.body.hasClass(HIDE_QUOTE_CHARTS_CLASS);
+/**
+ * True if a stock-chart block for `symbol` right under `prevLine` belongs to a ticker: the line
+ * above is that ticker's quote line, or the $TICKER line itself (when quotes are turned off).
+ */
+function isTickerChart(prevLine: string, symbol: string): boolean {
+	if (quoteLineSymbol(prevLine)) return true;
+	const wanted = symbol.toUpperCase();
+	for (const m of prevLine.matchAll(/\$([A-Za-z][A-Za-z-]{0,9})(?![A-Za-z0-9])/g)) {
+		if (m[1].toUpperCase() === wanted) return true;
+	}
+	return false;
+}
+
+/**
+ * While quote lines or ticker charts are hidden (Live Preview only), the cursor skips over them,
+ * so you can't end up typing into something you can't see.
+ */
+function hiddenQuoteRanges(view: EditorView): DecorationSet {
+	// The editor's own window: notes can be open in pop-out windows too.
+	const body = view.dom.ownerDocument.body;
+	const hideQuotes = body.hasClass(HIDE_QUOTES_CLASS);
+	const hideCharts = body.hasClass(HIDE_QUOTE_CHARTS_CLASS);
 	if ((!hideQuotes && !hideCharts) || !view.state.field(editorLivePreviewField, false)) {
 		return Decoration.none;
 	}
 	const doc = view.state.doc;
 	const builder = new RangeSetBuilder<Decoration>();
-	const cursor = decos.iter();
-	let lastFrom = -1; // ranges may overlap, but must be added in order
-	while (cursor.value) {
-		const line = doc.lineAt(cursor.from);
-		// The stock-chart block right under the quote, if there is one.
-		let chartEnd = -1;
-		if (hideCharts && line.number < doc.lines && doc.line(line.number + 1).text.trim().startsWith('```stock-chart')) {
-			for (let n = line.number + 2; n <= Math.min(doc.lines, line.number + 30); n++) {
-				if (doc.line(n).text.trim().startsWith('```')) {
-					chartEnd = doc.line(n).to;
-					break;
+	const add = (from: number, end: number) => {
+		const to = end < doc.length ? end + 1 : end;
+		if (to > from) builder.add(from, to, Decoration.mark({}));
+	};
+	let lastLine = 0;
+	for (const { from, to } of view.visibleRanges) {
+		let n = Math.max(doc.lineAt(from).number, lastLine + 1);
+		const last = doc.lineAt(to).number;
+		while (n <= last) {
+			const line = doc.line(n);
+			lastLine = n;
+			if (hideQuotes && quoteLineSymbol(line.text)) {
+				// From the end of the ticker line to the start of the next line.
+				add(Math.max(0, line.from - 1), line.to);
+			} else if (hideCharts && n > 1 && line.text.trim().startsWith('```stock-chart')) {
+				let symbol = '';
+				let close = -1;
+				for (let k = n + 1; k <= Math.min(doc.lines, n + 30); k++) {
+					const text = doc.line(k).text.trim();
+					const m = text.match(/^symbol:\s*(\S+)/i);
+					if (m) symbol = m[1];
+					if (text.startsWith('```')) {
+						close = k;
+						break;
+					}
+				}
+				const prev = doc.line(n - 1);
+				if (close > 0 && symbol && isTickerChart(prev.text, symbol)) {
+					// From the end of the line above to the start of the line after the block.
+					add(prev.to, doc.line(close).to);
+					n = close;
+					lastLine = close;
 				}
 			}
+			n++;
 		}
-		// Hidden quote: skip from the end of the ticker line. Hidden chart only: from the end of the quote.
-		const from = hideQuotes ? Math.max(0, line.from - 1) : line.to;
-		const end = chartEnd >= 0 ? chartEnd : hideQuotes ? line.to : -1;
-		if (end >= 0) {
-			const to = end < doc.length ? end + 1 : end;
-			if (to > from && from >= lastFrom) {
-				builder.add(from, to, Decoration.mark({}));
-				lastFrom = from;
-			}
-		}
-		cursor.next();
 	}
 	return builder.finish();
 }
@@ -570,11 +600,19 @@ function hiddenQuoteRanges(view: EditorView, decos: DecorationSet): DecorationSe
  * Reading view: wraps each quote line ("🟢 **TSLA**: $250.00 | ...") in a span, so the
  * "Show quotes under tickers" setting can hide it.
  */
+/** Node type checks that also work in pop-out windows (no instanceof). */
+function isTextNode(node: Node | null): node is Text {
+	return node !== null && node.nodeType === Node.TEXT_NODE;
+}
+function isLineBreak(node: Node | null): node is HTMLElement {
+	return node !== null && node.nodeName === 'BR';
+}
+
 function markQuoteLines(el: HTMLElement) {
 	for (const strong of Array.from(el.querySelectorAll('strong'))) {
 		const prev = strong.previousSibling;
 		const next = strong.nextSibling;
-		if (!(prev instanceof Text) || !(next instanceof Text)) continue;
+		if (!isTextNode(prev) || !isTextNode(next)) continue;
 		if (!/^[A-Z0-9.^=-]{1,15}$/.test(strong.textContent ?? '') || !/^: \$/.test(next.data)) continue;
 		const emoji = prev.data.match(/(?:🟢|🔴) $/u);
 		if (!emoji || emoji.index === undefined) continue;
@@ -583,7 +621,7 @@ function markQuoteLines(el: HTMLElement) {
 		if (before.trim() !== '' && !/\n[ \t]*$/.test(before)) continue;
 		if (before.trim() === '' && !/\n/.test(before)) {
 			const lead = prev.previousSibling;
-			if (lead && !(lead instanceof HTMLElement && lead.tagName === 'BR')) continue;
+			if (lead && !isLineBreak(lead)) continue;
 		}
 		const head = emoji.index > 0 ? prev.splitText(emoji.index) : prev;
 		const nl = next.data.indexOf('\n');
@@ -592,8 +630,8 @@ function markQuoteLines(el: HTMLElement) {
 		head.before(span);
 		span.append(head, strong, next);
 		let lead = span.previousSibling;
-		while (lead instanceof Text && lead.data.trim() === '') lead = lead.previousSibling;
-		if (lead instanceof HTMLElement && lead.tagName === 'BR') lead.addClass('stp-quote-br');
+		while (isTextNode(lead) && lead.data.trim() === '') lead = lead.previousSibling;
+		if (isLineBreak(lead)) lead.addClass('stp-quote-br');
 		const parent = span.parentElement;
 		if (parent && parent.tagName === 'P' && (parent.textContent ?? '').trim() === (span.textContent ?? '').trim()) {
 			parent.addClass('stp-quote-only');
@@ -1381,19 +1419,13 @@ class StockWatchlistBlock extends MarkdownRenderChild {
 /* ------------------------------------------------------------------ */
 
 const QUOTES_DESC =
-	'When you type a $ticker and press space, add a live quote line below it. Turn off to just type tickers (for example for a $WATCHLIST). Also hides quote lines and their charts already in your notes.';
+	'When you type a $ticker and press space, add a live quote line below it. Also hides or shows the quote lines already in your notes.';
 const CHART_DESC =
-	'Add a live chart below each quote line. Also hides or shows the charts under quotes already in your notes.';
+	'When you type a $ticker and press space, add a live chart below it (under the quote, if quotes are on). Also hides or shows the charts already under tickers in your notes. Turn both off to just type tickers, for example for a $WATCHLIST.';
 
 class StockSettingTab extends PluginSettingTab {
 	constructor(app: App, private plugin: StockPricePlugin) {
 		super(app, plugin);
-	}
-
-	/** Obsidian 1.13+ saves toggles through here; apply them to open notes right away. */
-	async setControlValue(key: string, value: unknown) {
-		await super.setControlValue(key, value);
-		this.plugin.applyDisplaySettings();
 	}
 
 	/**
@@ -1412,7 +1444,7 @@ class StockSettingTab extends PluginSettingTab {
 				control: { type: 'toggle', key: 'showQuotes' },
 			},
 			{
-				name: 'Show chart under quotes',
+				name: 'Show chart under tickers',
 				desc: CHART_DESC,
 				control: { type: 'toggle', key: 'autoChart' },
 			},
@@ -1452,7 +1484,7 @@ class StockSettingTab extends PluginSettingTab {
 			);
 
 		new Setting(containerEl)
-			.setName('Show chart under quotes')
+			.setName('Show chart under tickers')
 			.setDesc(CHART_DESC)
 			.addToggle((toggle) =>
 				toggle.setValue(this.plugin.settings.autoChart).onChange(async (value) => {
@@ -1551,14 +1583,15 @@ export default class StockPricePlugin extends Plugin {
 					decorations: (v) => v.decorations,
 					provide: (p) =>
 						EditorView.atomicRanges.of((view) => {
-							const value = view.plugin(p);
-							return value ? hiddenQuoteRanges(view, value.decorations) : Decoration.none;
+							return view.plugin(p) ? hiddenQuoteRanges(view) : Decoration.none;
 						}),
 				}
 			)
 		);
 		// Same for reading view.
 		this.registerMarkdownPostProcessor((el) => markQuoteLines(el));
+		// Pop-out windows opened later get the same show/hide settings.
+		this.registerEvent(this.app.workspace.on('window-open', (_win, win) => this.applyBodyClasses(win.document.body)));
 
 		// Refresh inline quote lines every minute
 		this.registerInterval(
@@ -1596,9 +1629,10 @@ export default class StockPricePlugin extends Plugin {
 					el.createDiv({ cls: 'stp-msg', text: cfg });
 					return;
 				}
-				// A chart right under a quote line belongs to that quote: the settings can hide it.
+				// A chart right under a ticker (its quote line, or the $TICKER line itself) belongs to that
+				// ticker: "Show chart under tickers" can hide it.
 				const info = ctx.getSectionInfo(el);
-				if (info && info.lineStart > 0 && quoteLineSymbol(info.text.split('\n')[info.lineStart - 1] ?? '')) {
+				if (info && info.lineStart > 0 && isTickerChart(info.text.split('\n')[info.lineStart - 1] ?? '', cfg.displaySymbol)) {
 					el.addClass(QUOTE_CHART_CLASS);
 					// Obsidian puts the chart in its wrapper after this returns: mark the wrapper once it's there.
 					// (A plain retry, because the chart may already be hidden, and hidden elements
@@ -1694,18 +1728,45 @@ export default class StockPricePlugin extends Plugin {
 
 	async saveSettings() {
 		await this.saveData(this.settings);
+	}
+
+	/**
+	 * Every settings save goes through here, including the ones Obsidian 1.13+ makes itself from
+	 * the settings page: apply them to open notes right away.
+	 */
+	async saveData(data: unknown) {
+		await super.saveData(data);
 		this.applyDisplaySettings();
 	}
 
 	onunload() {
-		document.body.removeClass(HIDE_QUOTES_CLASS, HIDE_QUOTE_CHARTS_CLASS);
+		for (const body of this.windowBodies()) {
+			body.removeClass(HIDE_QUOTES_CLASS, HIDE_QUOTE_CHARTS_CLASS);
+		}
+	}
+
+	/** The <body> of the main window and of every pop-out window. */
+	private windowBodies(): HTMLElement[] {
+		const bodies = new Set<HTMLElement>([activeDocument.body]);
+		this.app.workspace.iterateAllLeaves((leaf) => {
+			bodies.add(leaf.view.containerEl.ownerDocument.body);
+		});
+		return Array.from(bodies);
+	}
+
+	/** Sets the classes that hide quote lines and the charts under them, on one window's <body>. */
+	private applyBodyClasses(body: HTMLElement) {
+		const { showQuotes, autoChart } = this.settings;
+		body.toggleClass(HIDE_QUOTES_CLASS, !showQuotes);
+		body.toggleClass(HIDE_QUOTE_CHARTS_CLASS, !autoChart);
 	}
 
 	/** Shows or hides quote lines and the charts under them in every open note, old notes included. */
 	applyDisplaySettings() {
-		const { showQuotes, autoChart } = this.settings;
-		document.body.toggleClass(HIDE_QUOTES_CLASS, !showQuotes);
-		document.body.toggleClass(HIDE_QUOTE_CHARTS_CLASS, !showQuotes || !autoChart);
+		const { showQuotes } = this.settings;
+		for (const body of this.windowBodies()) {
+			this.applyBodyClasses(body);
+		}
 		// Let editors re-measure the lines that just appeared or disappeared.
 		this.editorViews.forEach((view) => view.requestMeasure());
 		if (showQuotes && !this.quotesShown) {
@@ -1769,16 +1830,17 @@ export default class StockPricePlugin extends Plugin {
 			}
 		}
 		if (fresh.size === 0) return;
-		await this.app.vault.process(file, (data) => {
-			const current = data.split('\n');
-			fresh.forEach((text, n) => {
-				// Only if that line is still the same ticker's quote (the note may have changed meanwhile).
-				if (n < current.length && quoteLineSymbol(current[n]) === quoteLineSymbol(text)) {
-					current[n] = text + (current[n].endsWith('\r') ? '\r' : '');
-				}
-			});
-			return current.join('\n');
+		// Read the note again right before writing, in case it changed while prices were loading.
+		const current = (await this.app.vault.read(file)).split('\n');
+		let changed = false;
+		fresh.forEach((text, n) => {
+			// Only if that line is still the same ticker's quote.
+			if (n < current.length && quoteLineSymbol(current[n]) === quoteLineSymbol(text)) {
+				current[n] = text + (current[n].endsWith('\r') ? '\r' : '');
+				changed = true;
+			}
 		});
+		if (changed) await this.app.vault.modify(file, current.join('\n'));
 	}
 
 	private async handleKeyPress(editor: Editor) {
@@ -1795,8 +1857,8 @@ export default class StockPricePlugin extends Plugin {
 				return;
 			}
 
-			// "Show quotes under tickers" is off: tickers stay plain text.
-			if (!this.settings.showQuotes) return;
+			// Both "Show quotes" and "Show chart" are off: tickers stay plain text.
+			if (!this.settings.showQuotes && !this.settings.autoChart) return;
 
 			// Allow spaces after the ticker, so pressing space again on "$TSLA " still works.
 			const match = textBeforeCursor.match(/\$([A-Z-]{1,10})\s*$/);
@@ -1805,10 +1867,7 @@ export default class StockPricePlugin extends Plugin {
 				const displaySymbol = match[1];
 				const apiSymbol = normalizeSymbol(displaySymbol);
 
-				const nextLineText = lineAt(editor, cursor.line + 1);
-				if (nextLineText.includes('Ask:')) {
-					return;
-				}
+				if (this.hasTickerInfo(editor, cursor.line)) return;
 
 				await this.fetchAndDisplayStock(editor, displaySymbol, apiSymbol, cursor.line);
 			}
@@ -1833,15 +1892,15 @@ export default class StockPricePlugin extends Plugin {
 			new Notice('Stock Price Tracker: put a $TICKER (like $TSLA) on this line first.');
 			return;
 		}
-		if (!this.settings.showQuotes) {
-			new Notice('Stock Price Tracker: quotes are turned off. Turn on "Show quotes under tickers" in the plugin settings.');
+		if (!this.settings.showQuotes && !this.settings.autoChart) {
+			new Notice('Stock Price Tracker: quotes and charts are turned off. Turn one on in the plugin settings.');
 			return;
 		}
 		const displaySymbol = match[1];
 		const apiSymbol = normalizeSymbol(displaySymbol);
 		if (lineAt(editor, lineNo + 1).includes('Ask:')) {
-			await this.updateStockDisplay(editor, lineNo, displaySymbol);
-		} else {
+			if (this.settings.showQuotes) await this.updateStockDisplay(editor, lineNo, displaySymbol);
+		} else if (!this.hasTickerInfo(editor, lineNo)) {
 			await this.fetchAndDisplayStock(editor, displaySymbol, apiSymbol, lineNo);
 		}
 	}
@@ -1877,15 +1936,22 @@ export default class StockPricePlugin extends Plugin {
 		return `${changeEmoji} **${displaySymbol}**: $${stockData.price.toFixed(2)} | Bid: $${stockData.bid.toFixed(2)} | Ask: $${stockData.ask.toFixed(2)} | ${changeSign}${stockData.change.toFixed(2)} (${changeSign}${stockData.changePercent.toFixed(2)}%) | ⏰ ${timestamp}`;
 	}
 
+	/** True if the line below a ticker line already has its quote or chart. */
+	private hasTickerInfo(editor: Editor, line: number): boolean {
+		const next = lineAt(editor, line + 1);
+		return next.includes('Ask:') || next.trim().startsWith('```stock-chart');
+	}
+
+	/** Adds what the settings ask for under a ticker line: the quote line, the chart, or both. */
 	private async fetchAndDisplayStock(editor: Editor, displaySymbol: string, apiSymbol: string, line: number) {
 		try {
-			const stockData = await this.fetchStockData(apiSymbol);
+			let insert = '';
+			if (this.settings.showQuotes) {
+				const stockData = await this.fetchStockData(apiSymbol);
+				insert += '\n' + this.formatQuoteLine(displaySymbol, stockData);
+			}
 
-			const stockInfo = this.formatQuoteLine(displaySymbol, stockData);
-			const nextLineText = lineAt(editor, line + 1);
-
-			if (!nextLineText.includes('Ask:')) {
-				let insert = '\n' + stockInfo;
+			if (!this.hasTickerInfo(editor, line)) {
 				if (this.settings.autoChart) {
 					insert +=
 						'\n```stock-chart\nsymbol: ' + displaySymbol +
@@ -1893,7 +1959,7 @@ export default class StockPricePlugin extends Plugin {
 						'\ntype: ' + this.settings.defaultType +
 						(this.settings.showExtended ? '' : '\nextended: false') + '\n```';
 				}
-				editor.replaceRange(insert, { line: line, ch: editor.getLine(line).length });
+				if (insert) editor.replaceRange(insert, { line: line, ch: editor.getLine(line).length });
 			}
 		} catch (error) {
 			const reason = error instanceof Error ? error.message : String(error);
