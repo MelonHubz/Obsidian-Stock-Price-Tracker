@@ -23,25 +23,28 @@ Put the cursor on a line with a `$TICKER`, press `Ctrl+P` and run **Get quote fo
 
 Crypto shortcuts: `$BTC`, `$ETH`, `$DOGE`, `$ADA`, `$SOL`, `$XRP` map to their `-USD` pairs.
 
-### Turn the automatic chart on or off
+### Turn quotes or charts on or off
 
 1. Open Obsidian **Settings** (the gear icon at the bottom left, or press `Ctrl+,`).
 2. In the left list, under **Community plugins**, click **Stock Price Tracker**.
    (If you don't see it there, go to **Community plugins → Installed plugins** and click the gear icon next to Stock Price Tracker.)
-3. Switch **Show chart under quotes** on or off.
-   - **On** (default): typing `$TSLA` + space adds the quote line and a chart.
-   - **Off**: typing `$TSLA` + space adds only the quote line.
+3. Switch **Show quotes under tickers** or **Show chart under quotes** on or off.
+   - **Show quotes under tickers** off: typing `$TSLA` + space adds nothing, so you can just type tickers, for example for a `$WATCHLIST`. Quote lines and their charts already in your notes are hidden too.
+   - **Show chart under quotes** off: typing `$TSLA` + space adds only the quote line. Charts already under quotes in your notes are hidden too.
+
+Both settings apply right away to every note, old ones included. Turning a setting off only hides the lines; nothing is deleted, and turning it back on shows them again. Charts you add yourself (not directly under a quote line) always stay visible.
 
 The same settings page lets you change:
 
 | Setting | What it does |
 | --- | --- |
-| Show chart under quotes | Adds a chart under each new quote (on by default) |
+| Show quotes under tickers | Adds a quote line under each `$TICKER` you type, and shows existing ones (on by default) |
+| Show chart under quotes | Adds a chart under each new quote, and shows existing ones (on by default) |
 | Show pre-market and after-hours | Shows extended-hours trading in gray on 1D and 5D charts |
 | Default chart range | The range new charts start on (1D, 5D, 1M, 3M, 6M, YTD, 1Y, 5Y, Max) |
 | Default chart style | Area, Line or Candles |
 
-Settings apply to quotes you type from then on. Charts already in your notes stay as they are. To remove one, delete its ` ```stock-chart ` block (the lines from the opening ` ``` ` to the closing ` ``` `).
+To remove a chart for good, delete its ` ```stock-chart ` block (the lines from the opening ` ``` ` to the closing ` ``` `).
 
 ## 2. Interactive charts
 

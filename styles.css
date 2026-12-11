@@ -548,3 +548,20 @@
 		display: none;
 	}
 }
+
+/* ------------------------------------------------------------------ */
+/* Settings: hide quote lines and the charts under them               */
+/* ------------------------------------------------------------------ */
+
+body.stp-hide-quotes .markdown-source-view.is-live-preview .cm-line.stp-quote-line,
+body.stp-hide-quotes .markdown-rendered .stp-quote-line,
+body.stp-hide-quotes .markdown-rendered br.stp-quote-br,
+body.stp-hide-quotes .markdown-rendered p.stp-quote-only {
+	display: none;
+}
+
+body.stp-hide-quote-charts .stp-quote-chart,
+body.stp-hide-quote-charts .cm-embed-block:has(> .stp-quote-chart),
+body.stp-hide-quote-charts .markdown-preview-section > div:has(> .stp-quote-chart) {
+	display: none;
+}
