@@ -45,7 +45,7 @@ The same settings page lets you change:
 | --- | --- |
 | Show quotes under tickers | Adds a quote line under each `$TICKER` you type, and shows existing ones (on by default) |
 | Show chart under tickers | Adds a chart under each `$TICKER` you type, and shows existing ones (on by default) |
-| Show pre-market and after-hours | Shows extended-hours trading in gray on 1D and 5D charts |
+| Show pre-market and after-hours | Shows extended-hours trading in gray on 1D and 5D charts, for all charts (on by default) |
 | Default chart range | The range new charts start on (1D, 5D, 1M, 3M, 6M, YTD, 1Y, 5Y, Max) |
 | Default chart style | Area, Line or Candles |
 
@@ -71,7 +71,7 @@ Pre-market and after-hours trading appears in gray (shaded background, gray line
 | `range` | `24H`, `1D`, `5D`, `1M`, `3M`, `6M`, `YTD`, `1Y`, `5Y`, `Max` | `1D` |
 | `type` | `line`, `area`, `candle` | `area` |
 | `volume` | `true`, `false` | `true` |
-| `extended` | `false` to hide pre-market and after-hours (shown in gray on 1D and 5D) | `true` |
+| `extended` | `true` or `false` to show or hide pre-market and after-hours on this chart only (shown in gray on 1D and 5D) | the **Show pre-market and after-hours** setting |
 | `height` | chart height, 120–500 | `220` |
 | `ranges` | which range buttons to show, e.g. `1D, 1M, 1Y` | all |
 

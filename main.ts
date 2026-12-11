@@ -123,7 +123,8 @@ interface ChartConfig {
 	ranges: RangeKey[];
 	type: ChartType;
 	volume: boolean;
-	extended: boolean;
+	/** From the block's `extended:` line; null = follow the "Show pre-market and after-hours" setting. */
+	extended: boolean | null;
 	height: number;
 }
 
@@ -418,7 +419,7 @@ function parseChartConfig(source: string): ChartConfig | string {
 		ranges,
 		type,
 		volume: (kv['volume'] ?? 'true').toLowerCase() !== 'false',
-		extended: (kv['extended'] ?? 'true').toLowerCase() !== 'false',
+		extended: kv['extended'] === undefined ? null : kv['extended'].toLowerCase() !== 'false',
 		height,
 	};
 }
@@ -693,6 +694,7 @@ class StockChartBlock extends MarkdownRenderChild {
 	private type: ChartType;
 	private data: ChartData | null = null;
 	private loading = false;
+	private reloadPending = false;
 
 	private nameEl!: HTMLElement;
 	private priceEl!: HTMLElement;
@@ -753,6 +755,7 @@ class StockChartBlock extends MarkdownRenderChild {
 		this.bodyEl = el.createDiv({ cls: 'stp-body' });
 		this.footEl = el.createDiv({ cls: 'stp-foot' });
 		this.syncButtons();
+		this.plugin.chartBlocks.add(this);
 		void this.loadData();
 
 		this.registerInterval(
@@ -765,17 +768,36 @@ class StockChartBlock extends MarkdownRenderChild {
 		);
 	}
 
+	onunload() {
+		this.plugin.chartBlocks.delete(this);
+	}
+
+	/** True if this chart uses the "Show pre-market and after-hours" setting (no `extended:` line of its own). */
+	followsExtendedSetting(): boolean {
+		return this.cfg.extended === null;
+	}
+
+	/** Loads the chart again, e.g. after the extended-hours setting changed. */
+	reload() {
+		void this.loadData();
+	}
+
 	private syncButtons() {
 		this.rangeBtns.forEach((btn, key) => btn.toggleClass('is-active', key === this.range));
 		this.typeBtns.forEach((btn, key) => btn.toggleClass('is-active', key === this.type));
 	}
 
 	private async loadData() {
-		if (this.loading) return;
+		if (this.loading) {
+			// Load again once this one finishes, so a setting changed meanwhile isn't lost.
+			this.reloadPending = true;
+			return;
+		}
 		this.loading = true;
 		this.bodyEl.addClass('stp-loading');
 		try {
-			this.data = await this.plugin.fetchChart(this.cfg.apiSymbol, this.range, this.cfg.extended);
+			const extended = this.cfg.extended ?? this.plugin.settings.showExtended;
+			this.data = await this.plugin.fetchChart(this.cfg.apiSymbol, this.range, extended);
 			this.draw();
 			const hasExt = this.data.points.some((p) => p.s !== 'regular');
 			this.footEl.setText(
@@ -794,6 +816,10 @@ class StockChartBlock extends MarkdownRenderChild {
 		} finally {
 			this.loading = false;
 			this.bodyEl.removeClass('stp-loading');
+			if (this.reloadPending) {
+				this.reloadPending = false;
+				void this.loadData();
+			}
 		}
 	}
 
@@ -1450,7 +1476,7 @@ class StockSettingTab extends PluginSettingTab {
 			},
 			{
 				name: 'Show pre-market and after-hours',
-				desc: 'Include extended-hours trading on 1D and 5D charts, shown in gray.',
+				desc: 'Include extended-hours trading on 1D and 5D charts, shown in gray. Applies to all your charts right away, except a chart with its own "extended:" line.',
 				control: { type: 'toggle', key: 'showExtended' },
 			},
 			{
@@ -1495,7 +1521,7 @@ class StockSettingTab extends PluginSettingTab {
 
 		new Setting(containerEl)
 			.setName('Show pre-market and after-hours')
-			.setDesc('Include extended-hours trading on 1D and 5D charts, shown in gray.')
+			.setDesc('Include extended-hours trading on 1D and 5D charts, shown in gray. Applies to all your charts right away, except a chart with its own "extended:" line.')
 			.addToggle((toggle) =>
 				toggle.setValue(this.plugin.settings.showExtended).onChange(async (value) => {
 					this.plugin.settings.showExtended = value;
@@ -1541,6 +1567,9 @@ export default class StockPricePlugin extends Plugin {
 	/** Open editors, so quote refreshes can edit a note without scrolling it. */
 	private editorViews = new Set<EditorView>();
 	private quotesShown = true;
+	/** Open charts, so a settings change can reload them. */
+	chartBlocks = new Set<StockChartBlock>();
+	private extendedShown: boolean | null = null;
 
 	async onload() {
 		// Core feature first: $TICKER + space quotes. Nothing below can stop this from loading.
@@ -1774,6 +1803,15 @@ export default class StockPricePlugin extends Plugin {
 			window.setTimeout(() => void this.updateAllStocks(), 500);
 		}
 		this.quotesShown = showQuotes;
+
+		// "Show pre-market and after-hours" changed: reload the charts that follow it.
+		const { showExtended } = this.settings;
+		if (this.extendedShown !== null && showExtended !== this.extendedShown) {
+			this.chartBlocks.forEach((chart) => {
+				if (chart.followsExtendedSetting()) chart.reload();
+			});
+		}
+		this.extendedShown = showExtended;
 	}
 
 	/* ---------------- inline $TICKER quotes ---------------- */
@@ -1956,8 +1994,7 @@ export default class StockPricePlugin extends Plugin {
 					insert +=
 						'\n```stock-chart\nsymbol: ' + displaySymbol +
 						'\nrange: ' + this.settings.defaultRange +
-						'\ntype: ' + this.settings.defaultType +
-						(this.settings.showExtended ? '' : '\nextended: false') + '\n```';
+						'\ntype: ' + this.settings.defaultType + '\n```';
 				}
 				if (insert) editor.replaceRange(insert, { line: line, ch: editor.getLine(line).length });
 			}
