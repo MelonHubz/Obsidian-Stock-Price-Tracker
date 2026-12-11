@@ -477,6 +477,25 @@ const HIDE_QUOTES_CLASS = 'stp-hide-quotes';
 const HIDE_QUOTE_CHARTS_CLASS = 'stp-hide-quote-charts';
 /** Class on a stock-chart block that sits directly under a quote line. */
 const QUOTE_CHART_CLASS = 'stp-quote-chart';
+/** Class on the element Obsidian wraps that chart in, so the gap it leaves can be hidden too. */
+const QUOTE_CHART_WRAP_CLASS = 'stp-quote-chart-wrap';
+
+/**
+ * Marks the wrapper around a quote's chart: the editor's embed block, or the reading-view section.
+ * Returns false while the chart isn't in place yet, so the caller can try again.
+ */
+function markQuoteChartWrapper(el: HTMLElement): boolean {
+	const parent = el.parentElement;
+	if (!parent) return false;
+	if (parent.hasClass('cm-embed-block')) {
+		parent.addClass(QUOTE_CHART_WRAP_CLASS);
+		return true;
+	}
+	const grandparent = parent.parentElement;
+	if (!grandparent) return false; // reading view builds sections first and adds them to the page after
+	if (grandparent.hasClass('markdown-preview-section')) parent.addClass(QUOTE_CHART_WRAP_CLASS);
+	return true;
+}
 /** Class on a quote line, in the editor and in reading view. */
 const QUOTE_LINE_CLASS = 'stp-quote-line';
 
@@ -1581,6 +1600,14 @@ export default class StockPricePlugin extends Plugin {
 				const info = ctx.getSectionInfo(el);
 				if (info && info.lineStart > 0 && quoteLineSymbol(info.text.split('\n')[info.lineStart - 1] ?? '')) {
 					el.addClass(QUOTE_CHART_CLASS);
+					// Obsidian puts the chart in its wrapper after this returns: mark the wrapper once it's there.
+					// (A plain retry, because the chart may already be hidden, and hidden elements
+					// don't fire Obsidian's "inserted" event.)
+					let tries = 100;
+					const mark = () => {
+						if (!markQuoteChartWrapper(el) && tries-- > 0) window.setTimeout(mark, 100);
+					};
+					mark();
 				}
 				ctx.addChild(new StockChartBlock(el, this, cfg));
 			});

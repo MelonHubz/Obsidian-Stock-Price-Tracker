@@ -561,7 +561,6 @@ body.stp-hide-quotes .markdown-rendered p.stp-quote-only {
 }
 
 body.stp-hide-quote-charts .stp-quote-chart,
-body.stp-hide-quote-charts .cm-embed-block:has(> .stp-quote-chart),
-body.stp-hide-quote-charts .markdown-preview-section > div:has(> .stp-quote-chart) {
+body.stp-hide-quote-charts .stp-quote-chart-wrap {
 	display: none;
 }
