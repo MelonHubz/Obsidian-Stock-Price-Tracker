@@ -18,6 +18,9 @@ import {
 } from 'obsidian';
 import { Decoration, DecorationSet, EditorView, ViewPlugin, ViewUpdate } from '@codemirror/view';
 import { RangeSetBuilder, Transaction } from '@codemirror/state';
+import { StockEarningsBlock } from './earnings';
+import { TickerSuggest } from './suggest';
+import { TICKER } from './ticker';
 
 /* ------------------------------------------------------------------ */
 /* Types                                                               */
@@ -134,6 +137,7 @@ interface StockPluginSettings {
 	defaultRange: RangeKey;
 	defaultType: ChartType;
 	showExtended: boolean;
+	tickerAutocomplete: boolean;
 	watchlistCondensed: boolean;
 	watchlistSort: WatchSort;
 }
@@ -220,6 +224,7 @@ const DEFAULT_SETTINGS: StockPluginSettings = {
 	defaultRange: '1D',
 	defaultType: 'area',
 	showExtended: true,
+	tickerAutocomplete: true,
 	watchlistCondensed: false,
 	watchlistSort: 'note',
 };
@@ -242,6 +247,19 @@ const WATCH_STATUS: Record<MarketStatus, { label: string; icon: string }> = {
 
 /** The word that inserts a watchlist; never treated as a ticker. */
 const WATCHLIST_WORD = 'WATCHLIST';
+const EARNINGS_WORD = 'EARNINGS';
+const EARNINGS_COUNT = 8;
+
+/** "$TICKER" anywhere on a line (the first one, or all with the global version). */
+const TICKER_ON_LINE = new RegExp(`\\$(${TICKER})(?![A-Za-z0-9])`);
+const TICKER_ON_LINE_G = new RegExp(TICKER_ON_LINE.source, 'g');
+/** "$TICKER" right before the cursor, spaces allowed after it. */
+const TICKER_AT_END = new RegExp(`\\$(${TICKER})\\s*$`);
+
+/** True for words that turn into blocks ($WATCHLIST, $EARNINGS), not tickers. */
+function isKeyword(symbol: string): boolean {
+	return symbol === WATCHLIST_WORD || symbol === EARNINGS_WORD;
+}
 const WATCHLIST_BLOCK = '```stock-watchlist\n```';
 const MAX_WATCH_SYMBOLS = 50;
 
@@ -445,7 +463,7 @@ function extractNoteTickers(text: string): string[] {
 	const out: string[] = [];
 	const add = (raw: string) => {
 		const sym = cleanSymbol(raw);
-		if (sym && sym !== WATCHLIST_WORD && isValidSymbol(sym) && !out.includes(sym)) {
+		if (sym && !isKeyword(sym) && isValidSymbol(sym) && !out.includes(sym)) {
 			out.push(sym);
 		}
 	};
@@ -457,11 +475,11 @@ function extractNoteTickers(text: string): string[] {
 			continue;
 		}
 		if (fence === null) {
-			// $TSLA, $BRK-B ... but not $350.22, US$ or $WATCHLIST
-			const re = /(?:^|[^\w$])\$([A-Z][A-Z-]{0,9})(?![A-Za-z0-9])/g;
+			// $TSLA, $BRK-B, $RY.TO ... but not $350.22, US$ or $WATCHLIST
+			const re = new RegExp(`(?:^|[^\\w$])\\$(${TICKER})(?![A-Za-z0-9])`, 'g');
 			let m: RegExpExecArray | null;
 			while ((m = re.exec(line)) !== null) add(m[1]);
-		} else if (fence === 'stock-chart') {
+		} else if (fence === 'stock-chart' || fence === 'stock-earnings') {
 			const m = line.match(/^\s*(?:symbol|ticker)\s*:\s*(\S+)/i);
 			if (m) add(m[1]);
 		} else if (fence === 'stock-sparkline') {
@@ -537,7 +555,7 @@ function buildQuoteLineDecos(view: EditorView): DecorationSet {
 function isTickerChart(prevLine: string, symbol: string): boolean {
 	if (quoteLineSymbol(prevLine)) return true;
 	const wanted = symbol.toUpperCase();
-	for (const m of prevLine.matchAll(/\$([A-Za-z][A-Za-z-]{0,9})(?![A-Za-z0-9])/g)) {
+	for (const m of prevLine.toUpperCase().matchAll(TICKER_ON_LINE_G)) {
 		if (m[1].toUpperCase() === wanted) return true;
 	}
 	return false;
@@ -1444,6 +1462,8 @@ class StockWatchlistBlock extends MarkdownRenderChild {
 /* Settings tab                                                        */
 /* ------------------------------------------------------------------ */
 
+const AUTOCOMPLETE_DESC =
+	'When you type $ and a few letters, show matching tickers from Yahoo Finance, foreign listings like RY.TO included. Pick one to add it.';
 const QUOTES_DESC =
 	'When you type a $ticker and press space, add a live quote line below it. Also hides or shows the quote lines already in your notes.';
 const CHART_DESC =
@@ -1473,6 +1493,11 @@ class StockSettingTab extends PluginSettingTab {
 				name: 'Show chart under tickers',
 				desc: CHART_DESC,
 				control: { type: 'toggle', key: 'autoChart' },
+			},
+			{
+				name: 'Suggest tickers as you type',
+				desc: AUTOCOMPLETE_DESC,
+				control: { type: 'toggle', key: 'tickerAutocomplete' },
 			},
 			{
 				name: 'Show pre-market and after-hours',
@@ -1515,6 +1540,16 @@ class StockSettingTab extends PluginSettingTab {
 			.addToggle((toggle) =>
 				toggle.setValue(this.plugin.settings.autoChart).onChange(async (value) => {
 					this.plugin.settings.autoChart = value;
+					await this.plugin.saveSettings();
+				})
+			);
+
+		new Setting(containerEl)
+			.setName('Suggest tickers as you type')
+			.setDesc(AUTOCOMPLETE_DESC)
+			.addToggle((toggle) =>
+				toggle.setValue(this.plugin.settings.tickerAutocomplete).onChange(async (value) => {
+					this.plugin.settings.tickerAutocomplete = value;
 					await this.plugin.saveSettings();
 				})
 			);
@@ -1692,12 +1727,35 @@ export default class StockPricePlugin extends Plugin {
 					? listed
 							.split(/[,\s]+/)
 							.map(cleanSymbol)
-							.filter((s) => isValidSymbol(s) && s !== WATCHLIST_WORD)
+							.filter((s) => isValidSymbol(s) && !isKeyword(s))
 							.filter((s, i, all) => all.indexOf(s) === i)
 							.slice(0, MAX_WATCH_SYMBOLS)
 					: null;
 				ctx.addChild(new StockWatchlistBlock(el, this, ctx.sourcePath, fixed && fixed.length > 0 ? fixed : null));
 			});
+
+			// ```stock-earnings blocks: the last earnings reports and how the stock moved on each
+			this.registerMarkdownCodeBlockProcessor('stock-earnings', (source, el, ctx) => {
+				const kv = parseKeyValues(source);
+				const symbol = cleanSymbol(kv['symbol'] ?? kv['ticker'] ?? '');
+				if (!isValidSymbol(symbol)) {
+					el.createDiv({ cls: 'stp-msg', text: 'Add a line like "symbol: TSLA" to this earnings block.' });
+					return;
+				}
+				const countRaw = parseInt(kv['count'] ?? '', 10);
+				const count = Number.isFinite(countRaw) ? Math.min(12, Math.max(1, countRaw)) : EARNINGS_COUNT;
+				ctx.addChild(new StockEarningsBlock(el, symbol, normalizeSymbol(symbol), count));
+			});
+		});
+
+		await this.startOptional('autocomplete', () => {
+			// $ + letters pops up matching tickers
+			this.registerEditorSuggest(
+				new TickerSuggest(this.app, {
+					isEnabled: () => this.settings.tickerAutocomplete,
+					onPicked: (editor) => void this.handleKeyPress(editor),
+				})
+			);
 		});
 
 		await this.startOptional('commands', () => {
@@ -1724,6 +1782,17 @@ export default class StockPricePlugin extends Plugin {
 				name: 'Insert stock sparkline list',
 				editorCallback: (editor: Editor) => {
 					editor.replaceSelection('```stock-sparkline\nsymbols: AAPL, MSFT, BTC\nrange: 1D\n```\n');
+				},
+			});
+
+			this.addCommand({
+				id: 'insert-earnings',
+				name: 'Insert earnings moves',
+				editorCallback: (editor: Editor) => {
+					const selected = cleanSymbol(editor.getSelection());
+					const onLine = editor.getLine(editor.getCursor().line).match(TICKER_ON_LINE)?.[1];
+					const symbol = isValidSymbol(selected) ? selected : onLine && !isKeyword(onLine) ? onLine : 'AAPL';
+					editor.replaceSelection('```stock-earnings\nsymbol: ' + symbol + '\n```\n');
 				},
 			});
 
@@ -1833,9 +1902,9 @@ export default class StockPricePlugin extends Plugin {
 
 		for (let i = 0; i < totalLines; i++) {
 			const line = editor.getLine(i);
-			const match = line.match(/\$([A-Z-]{1,10})\b/);
+			const match = line.match(TICKER_ON_LINE);
 
-			if (match && match[1] !== WATCHLIST_WORD) {
+			if (match && !isKeyword(match[1])) {
 				const nextLineText = lineAt(editor, i + 1);
 
 				// Only refresh if stock data already exists on the next line
@@ -1855,8 +1924,8 @@ export default class StockPricePlugin extends Plugin {
 		const lines = (await this.app.vault.cachedRead(file)).split('\n');
 		const fresh = new Map<number, string>();
 		for (let i = 0; i + 1 < lines.length; i++) {
-			const match = lines[i].match(/\$([A-Z-]{1,10})\b/);
-			if (!match || match[1] === WATCHLIST_WORD) continue;
+			const match = lines[i].match(TICKER_ON_LINE);
+			if (!match || isKeyword(match[1])) continue;
 			const symbol = quoteLineSymbol(lines[i + 1]);
 			if (!symbol) continue;
 			try {
@@ -1881,7 +1950,7 @@ export default class StockPricePlugin extends Plugin {
 		if (changed) await this.app.vault.modify(file, current.join('\n'));
 	}
 
-	private async handleKeyPress(editor: Editor) {
+	async handleKeyPress(editor: Editor) {
 		try {
 			const cursor = editor.getCursor();
 			const line = editor.getLine(cursor.line);
@@ -1895,13 +1964,20 @@ export default class StockPricePlugin extends Plugin {
 				return;
 			}
 
+			// "$TSLA $EARNINGS" (any case) + space adds an earnings block for TSLA.
+			const earn = textBeforeCursor.match(/\$earnings\s*$/i);
+			if (earn && earn.index !== undefined) {
+				this.insertEarnings(editor, cursor.line, earn.index, cursor.ch);
+				return;
+			}
+
 			// Both "Show quotes" and "Show chart" are off: tickers stay plain text.
 			if (!this.settings.showQuotes && !this.settings.autoChart) return;
 
 			// Allow spaces after the ticker, so pressing space again on "$TSLA " still works.
-			const match = textBeforeCursor.match(/\$([A-Z-]{1,10})\s*$/);
+			const match = textBeforeCursor.match(TICKER_AT_END);
 
-			if (match) {
+			if (match && !isKeyword(match[1])) {
 				const displaySymbol = match[1];
 				const apiSymbol = normalizeSymbol(displaySymbol);
 
@@ -1925,8 +2001,13 @@ export default class StockPricePlugin extends Plugin {
 			this.insertWatchlist(editor, lineNo, watch.index, watch.index + watch[0].length);
 			return;
 		}
-		const match = lineText.match(/\$([A-Z-]{1,10})\b/);
-		if (!match) {
+		const earn = lineText.match(/\$earnings\b/i);
+		if (earn && earn.index !== undefined) {
+			this.insertEarnings(editor, lineNo, earn.index, earn.index + earn[0].length);
+			return;
+		}
+		const match = lineText.match(TICKER_ON_LINE);
+		if (!match || isKeyword(match[1])) {
 			new Notice('Stock Price Tracker: put a $TICKER (like $TSLA) on this line first.');
 			return;
 		}
@@ -1948,6 +2029,12 @@ export default class StockPricePlugin extends Plugin {
 	 * lines. Text before or after it on the same line is kept, above and below the block.
 	 */
 	private insertWatchlist(editor: Editor, lineNo: number, from: number, to: number) {
+		// On a ticker line that has its quote or chart below it ("$TSLA $WATCHLIST"): the block
+		// goes below those, so they stay right under their ticker.
+		if (this.tickerInfoEnd(editor, lineNo) > lineNo) {
+			this.insertBlockBelowTicker(editor, lineNo, from, to, WATCHLIST_BLOCK);
+			return;
+		}
 		const line = editor.getLine(lineNo);
 		const before = line.slice(0, from).trimEnd();
 		const after = line.slice(to).trim();
@@ -1955,6 +2042,55 @@ export default class StockPricePlugin extends Plugin {
 		editor.replaceRange(text, { line: lineNo, ch: 0 }, { line: lineNo, ch: line.length });
 		// Cursor goes to the line below the block, so you can keep typing.
 		editor.setCursor({ line: lineNo + (before ? 1 : 0) + 2, ch: 0 });
+	}
+
+	/**
+	 * "$TSLA $EARNINGS": removes "$EARNINGS" (characters from..to on the line) and adds a
+	 * stock-earnings block for the last $TICKER before it. The block goes below the ticker's
+	 * quote line and chart, if it has them, so those stay right under the ticker.
+	 */
+	private insertEarnings(editor: Editor, lineNo: number, from: number, to: number) {
+		const line = editor.getLine(lineNo);
+		const tickers = [...line.slice(0, from).matchAll(TICKER_ON_LINE_G)]
+			.map((m) => m[1])
+			.filter((s) => !isKeyword(s));
+		const symbol = tickers[tickers.length - 1];
+		if (!symbol) {
+			new Notice('Stock Price Tracker: put a ticker before $EARNINGS, like "$TSLA $EARNINGS".');
+			return;
+		}
+
+		this.insertBlockBelowTicker(editor, lineNo, from, to, '```stock-earnings\nsymbol: ' + symbol + '\n```');
+	}
+
+	/** The last line of the quote line and chart under a ticker line (the line itself if it has neither). */
+	private tickerInfoEnd(editor: Editor, lineNo: number): number {
+		let end = lineNo;
+		if (quoteLineSymbol(lineAt(editor, end + 1))) end++;
+		if (lineAt(editor, end + 1).trim().startsWith('```stock-chart')) {
+			for (let k = end + 2; k < Math.min(editor.lineCount(), end + 32); k++) {
+				if (editor.getLine(k).trim().startsWith('```')) {
+					end = k;
+					break;
+				}
+			}
+		}
+		return end;
+	}
+
+	/**
+	 * Removes a keyword (characters from..to on a ticker line) and puts `block` below the ticker's
+	 * quote line and chart, with an empty line after it for the cursor.
+	 */
+	private insertBlockBelowTicker(editor: Editor, lineNo: number, from: number, to: number, block: string) {
+		const line = editor.getLine(lineNo);
+		const end = this.tickerInfoEnd(editor, lineNo);
+		editor.replaceRange('\n' + block + '\n', { line: end, ch: editor.getLine(end).length });
+		// Remove the keyword from the ticker line (after the insert: it's above, so positions hold).
+		const kept = (line.slice(0, from).trimEnd() + ' ' + line.slice(to).trim()).trimEnd();
+		editor.replaceRange(kept, { line: lineNo, ch: 0 }, { line: lineNo, ch: line.length });
+		// Cursor goes to the empty line below the block, so you can keep typing.
+		editor.setCursor({ line: end + block.split('\n').length + 1, ch: 0 });
 	}
 
 	private getTimestamp(): string {

@@ -564,3 +564,229 @@ body.stp-hide-quote-charts .stp-quote-chart,
 body.stp-hide-quote-charts .stp-quote-chart-wrap {
 	display: none;
 }
+
+/* ---------- earnings block ---------- */
+/* ---------------- Earnings prep block ---------------- */
+
+.stp-earnings {
+	padding: var(--size-4-3);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	background-color: var(--background-secondary);
+	font-size: var(--font-ui-small);
+	color: var(--text-normal);
+}
+
+.stp-earn-loading {
+	color: var(--text-muted);
+}
+
+.stp-earn-error {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--size-4-2);
+}
+
+.stp-earn-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: var(--size-4-1) var(--size-4-3);
+	margin-bottom: var(--size-4-2);
+}
+
+.stp-earn-title {
+	display: flex;
+	align-items: baseline;
+	gap: var(--size-4-2);
+	min-width: 0;
+}
+
+.stp-earn-symbol {
+	font-weight: var(--font-bold);
+	font-size: var(--font-ui-medium);
+}
+
+.stp-earn-name {
+	color: var(--text-muted);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.stp-earn-next {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+
+.stp-earn-stats {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--size-4-2);
+	margin-bottom: var(--size-4-2);
+}
+
+.stp-earn-stat {
+	flex: 1 1 7.5em;
+	padding: var(--size-4-1) var(--size-4-2);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s);
+	background-color: var(--background-primary);
+}
+
+.stp-earn-stat-label {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+
+.stp-earn-stat-value {
+	font-weight: var(--font-semibold);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+.stp-earn-table-wrap {
+	overflow-x: auto;
+}
+
+.stp-earnings table.stp-earn-table {
+	width: 100%;
+	margin: 0;
+	border-collapse: collapse;
+	font-size: var(--font-ui-small);
+}
+
+.stp-earnings .stp-earn-table th,
+.stp-earnings .stp-earn-table td {
+	padding: var(--size-2-2) var(--size-4-2);
+	border: none;
+	border-bottom: 1px solid var(--background-modifier-border);
+	background: transparent;
+	text-align: left;
+	white-space: nowrap;
+}
+
+.stp-earnings .stp-earn-table th {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	font-weight: var(--font-medium);
+}
+
+.stp-earnings .stp-earn-table tbody tr:last-child td {
+	border-bottom: none;
+}
+
+.stp-earnings .stp-earn-table .stp-earn-num {
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+
+/* Specific enough to beat Obsidian's own table cell colors in notes. */
+.stp-earnings table.stp-earn-table td.stp-earn-when {
+	color: var(--text-muted);
+}
+
+.stp-earnings table.stp-earn-table td.stp-earn-pct {
+	color: var(--stp-color);
+	font-weight: var(--font-medium);
+}
+
+.stp-earnings table.stp-earn-table td.stp-earn-na {
+	color: var(--text-faint);
+}
+
+.stp-earnings .stp-earn-table .stp-earn-bar-col {
+	width: 35%;
+	min-width: 6em;
+}
+
+.stp-earn-track {
+	position: relative;
+	display: flex;
+	height: 0.7em;
+}
+
+.stp-earn-track::before {
+	content: '';
+	position: absolute;
+	left: 50%;
+	top: -2px;
+	bottom: -2px;
+	border-left: 1px solid var(--background-modifier-border);
+}
+
+.stp-earn-half {
+	display: flex;
+	width: 50%;
+}
+
+.stp-earn-half-up {
+	margin-left: 50%;
+	justify-content: flex-start;
+}
+
+.stp-earn-half-down {
+	justify-content: flex-end;
+}
+
+.stp-earn-bar {
+	width: var(--stp-earn-w, 0%);
+	height: 100%;
+	background-color: var(--stp-color);
+	opacity: 0.75;
+}
+
+.stp-earn-half-up .stp-earn-bar {
+	border-radius: 0 var(--radius-s) var(--radius-s) 0;
+}
+
+.stp-earn-half-down .stp-earn-bar {
+	border-radius: var(--radius-s) 0 0 var(--radius-s);
+}
+
+.stp-earn-foot {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: var(--size-4-2);
+	margin-top: var(--size-4-2);
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	line-height: var(--line-height-tight);
+}
+
+.stp-earn-refresh {
+	flex: none;
+}
+
+/* ---------- ticker suggestions ---------- */
+/* Ticker autocomplete rows */
+.stp-suggest {
+	display: flex;
+	align-items: baseline;
+	gap: var(--size-4-2);
+	min-width: 0;
+}
+
+.stp-suggest-symbol {
+	flex: 0 0 auto;
+	font-weight: var(--font-bold);
+	font-variant-numeric: tabular-nums;
+}
+
+.stp-suggest-name {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.stp-suggest-meta {
+	flex: 0 0 auto;
+	color: var(--text-muted);
+	font-size: var(--font-smallest);
+	white-space: nowrap;
+}
