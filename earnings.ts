@@ -184,7 +184,7 @@ async function reportTimes(cik: string, count: number): Promise<number[]> {
 
 /* ---------------- Nasdaq ---------------- */
 
-async function nextEarnings(symbol: string): Promise<{ date: string; estimated: boolean } | null> {
+export async function nextEarnings(symbol: string): Promise<{ date: string; estimated: boolean } | null> {
 	try {
 		const res = await requestUrl({
 			url: `https://api.nasdaq.com/api/analyst/${encodeURIComponent(symbol.replace(/-/g, '.'))}/earnings-date`,
@@ -195,7 +195,7 @@ async function nextEarnings(symbol: string): Promise<{ date: string; estimated: 
 		const m = /(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(text);
 		if (!m) return null;
 		const date = `${m[3]}-${pad2(Number(m[1]))}-${pad2(Number(m[2]))}`;
-		if (date <= todayET()) return null;
+		if (date < todayET()) return null;
 		return { date, estimated: /estimat/i.test(text) };
 	} catch {
 		return null;

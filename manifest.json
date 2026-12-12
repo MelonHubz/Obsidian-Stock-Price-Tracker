@@ -1,9 +1,9 @@
 {
   "id": "stock-price-tracker",
   "name": "Stock Price Tracker",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "minAppVersion": "0.16.0",
-  "description": "Live stock and crypto prices from Yahoo Finance: type $SYMBOL for a quote, $WATCHLIST for a watchlist of the note's tickers, $EARNINGS for past earnings moves, or add interactive charts and sparklines.",
+  "description": "Live stock and crypto prices from Yahoo Finance. Type $SYMBOL for a quote and chart; $WATCHLIST, $EARNINGS, $PORTFOLIO and $ALERT add watchlists, earnings moves, a portfolio dashboard and price alerts.",
   "author": "MelonHub",
   "isDesktopOnly": false
 }

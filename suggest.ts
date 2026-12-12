@@ -15,7 +15,7 @@ export interface TickerSuggestion {
 	name: string;
 	exchange: string; // e.g. 'NASDAQ', 'Toronto'
 	type: string; // e.g. 'Equity', 'ETF', 'Cryptocurrency'
-	special?: 'earnings' | 'watchlist';
+	special?: 'earnings' | 'watchlist' | 'portfolio' | 'alert';
 }
 
 interface YahooSearchQuote {
@@ -208,7 +208,7 @@ export class TickerSuggest extends EditorSuggest<TickerSuggestion> {
 			let last: string | null = null;
 			let m: RegExpExecArray | null;
 			while ((m = re.exec(lineBefore)) !== null) {
-				if (m[1] !== 'EARNINGS' && m[1] !== 'WATCHLIST') last = m[1];
+				if (!['EARNINGS', 'WATCHLIST', 'PORTFOLIO', 'ALERT'].includes(m[1])) last = m[1];
 			}
 			if (last) {
 				out.push({
@@ -227,6 +227,24 @@ export class TickerSuggest extends EditorSuggest<TickerSuggestion> {
 				exchange: '',
 				type: '',
 				special: 'watchlist',
+			});
+		}
+		if (upper.length >= 3 && 'PORTFOLIO'.startsWith(upper)) {
+			out.push({
+				symbol: 'PORTFOLIO',
+				name: 'Portfolio dashboard with a pie chart',
+				exchange: '',
+				type: '',
+				special: 'portfolio',
+			});
+		}
+		if (upper.length >= 3 && 'ALERT'.startsWith(upper)) {
+			out.push({
+				symbol: 'ALERT',
+				name: 'Price alert: then type e.g. AAPL ABOVE 250 and press Enter',
+				exchange: '',
+				type: '',
+				special: 'alert',
 			});
 		}
 		return out;

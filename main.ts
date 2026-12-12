@@ -2,6 +2,7 @@ import {
 	App,
 	DropdownComponent,
 	Editor,
+	MarkdownPostProcessorContext,
 	MarkdownRenderChild,
 	MarkdownView,
 	Notice,
@@ -18,9 +19,14 @@ import {
 } from 'obsidian';
 import { Decoration, DecorationSet, EditorView, ViewPlugin, ViewUpdate } from '@codemirror/view';
 import { RangeSetBuilder, Transaction } from '@codemirror/state';
-import { StockEarningsBlock } from './earnings';
+import { StockEarningsBlock, nextEarnings } from './earnings';
 import { TickerSuggest } from './suggest';
 import { TICKER } from './ticker';
+import type { MarketSnapshot } from './market';
+import { StockPortfolioBlock } from './portfolio';
+import { AlertManager } from './alerts';
+import { AlertsModal, StockAlertsBlock } from './alerts-ui';
+import type { PriceAlert } from './alert-types';
 
 /* ------------------------------------------------------------------ */
 /* Types                                                               */
@@ -138,6 +144,8 @@ interface StockPluginSettings {
 	defaultType: ChartType;
 	showExtended: boolean;
 	tickerAutocomplete: boolean;
+	alertSystemNotifications: boolean;
+	alerts: PriceAlert[];
 	watchlistCondensed: boolean;
 	watchlistSort: WatchSort;
 }
@@ -225,6 +233,8 @@ const DEFAULT_SETTINGS: StockPluginSettings = {
 	defaultType: 'area',
 	showExtended: true,
 	tickerAutocomplete: true,
+	alertSystemNotifications: true,
+	alerts: [],
 	watchlistCondensed: false,
 	watchlistSort: 'note',
 };
@@ -248,6 +258,12 @@ const WATCH_STATUS: Record<MarketStatus, { label: string; icon: string }> = {
 /** The word that inserts a watchlist; never treated as a ticker. */
 const WATCHLIST_WORD = 'WATCHLIST';
 const EARNINGS_WORD = 'EARNINGS';
+const PORTFOLIO_WORD = 'PORTFOLIO';
+const ALERT_WORD = 'ALERT';
+const PORTFOLIO_BLOCK = '```stock-portfolio\ntitle: My portfolio\n```';
+const ALERTS_BLOCK = '```stock-alerts\n```';
+/** How often price alerts are checked while Obsidian is open. */
+const ALERT_INTERVAL = 60 * 1000;
 const EARNINGS_COUNT = 8;
 
 /** "$TICKER" anywhere on a line (the first one, or all with the global version). */
@@ -258,7 +274,7 @@ const TICKER_AT_END = new RegExp(`\\$(${TICKER})\\s*$`);
 
 /** True for words that turn into blocks ($WATCHLIST, $EARNINGS), not tickers. */
 function isKeyword(symbol: string): boolean {
-	return symbol === WATCHLIST_WORD || symbol === EARNINGS_WORD;
+	return symbol === WATCHLIST_WORD || symbol === EARNINGS_WORD || symbol === PORTFOLIO_WORD || symbol === ALERT_WORD;
 }
 const WATCHLIST_BLOCK = '```stock-watchlist\n```';
 const MAX_WATCH_SYMBOLS = 50;
@@ -305,6 +321,18 @@ function isTypedSpace(tr: Transaction): boolean {
 		if (inserted.toString() === ' ') space = true;
 	});
 	return space;
+}
+
+/** True when this editor change is the user pressing Enter (a new line typed, not pasted). */
+function isTypedEnter(tr: Transaction): boolean {
+	if (!tr.isUserEvent('input')) return false;
+	if (tr.isUserEvent('input.paste') || tr.isUserEvent('input.drop')) return false;
+	let enter = false;
+	tr.changes.iterChanges((_fromA, _toA, _fromB, _toB, inserted) => {
+		if (inserted.lines === 2 && inserted.line(1).text.trim() === '' ) enter = true;
+		else if (inserted.lines === 2 && /^[\s>*+\-\d.[\]x]*$/.test(inserted.line(2).text)) enter = true;
+	});
+	return enter;
 }
 
 function cleanSymbol(raw: string): string {
@@ -1462,6 +1490,8 @@ class StockWatchlistBlock extends MarkdownRenderChild {
 /* Settings tab                                                        */
 /* ------------------------------------------------------------------ */
 
+const ALERT_NOTIFY_DESC =
+	'When a price alert goes off, also show a system notification, so you see it when Obsidian is in the background. A pop-up inside Obsidian is always shown. Alerts are checked about once a minute while Obsidian is open.';
 const AUTOCOMPLETE_DESC =
 	'When you type $ and a few letters, show matching tickers from Yahoo Finance, foreign listings like RY.TO included. Pick one to add it.';
 const QUOTES_DESC =
@@ -1498,6 +1528,11 @@ class StockSettingTab extends PluginSettingTab {
 				name: 'Suggest tickers as you type',
 				desc: AUTOCOMPLETE_DESC,
 				control: { type: 'toggle', key: 'tickerAutocomplete' },
+			},
+			{
+				name: 'Price alert system notifications',
+				desc: ALERT_NOTIFY_DESC,
+				control: { type: 'toggle', key: 'alertSystemNotifications' },
 			},
 			{
 				name: 'Show pre-market and after-hours',
@@ -1555,6 +1590,16 @@ class StockSettingTab extends PluginSettingTab {
 			);
 
 		new Setting(containerEl)
+			.setName('Price alert system notifications')
+			.setDesc(ALERT_NOTIFY_DESC)
+			.addToggle((toggle) =>
+				toggle.setValue(this.plugin.settings.alertSystemNotifications).onChange(async (value) => {
+					this.plugin.settings.alertSystemNotifications = value;
+					await this.plugin.saveSettings();
+				})
+			);
+
+		new Setting(containerEl)
 			.setName('Show pre-market and after-hours')
 			.setDesc('Include extended-hours trading on 1D and 5D charts, shown in gray. Applies to all your charts right away, except a chart with its own "extended:" line.')
 			.addToggle((toggle) =>
@@ -1597,6 +1642,7 @@ class StockSettingTab extends PluginSettingTab {
 
 export default class StockPricePlugin extends Plugin {
 	private stockCache: Map<string, { data: StockData; timestamp: number }> = new Map();
+	alerts: AlertManager | null = null;
 	private chartCache: Map<string, { data: ChartData; timestamp: number }> = new Map();
 	settings: StockPluginSettings = { ...DEFAULT_SETTINGS };
 	/** Open editors, so quote refreshes can edit a note without scrolling it. */
@@ -1621,6 +1667,16 @@ export default class StockPricePlugin extends Plugin {
 					// Run after this editor update has finished.
 					window.setTimeout(() => void this.handleKeyPress(editor), 0);
 				}
+			})
+		);
+		// Enter at the end of "$ALERT AAPL ABOVE 250" sets the alert.
+		this.registerEditorExtension(
+			EditorView.updateListener.of((update: ViewUpdate) => {
+				if (!update.docChanged || !update.transactions.some(isTypedEnter)) return;
+				const editor =
+					update.state.field(editorInfoField, false)?.editor ??
+					this.app.workspace.getActiveViewOfType(MarkdownView)?.editor;
+				if (editor) window.setTimeout(() => void this.handleEnter(editor), 0);
 			})
 		);
 
@@ -1748,6 +1804,49 @@ export default class StockPricePlugin extends Plugin {
 			});
 		});
 
+		await this.startOptional('portfolio', () => {
+			// ```stock-portfolio blocks: holdings, gains and a pie chart from transaction lines
+			this.registerMarkdownCodeBlockProcessor('stock-portfolio', (source, el, ctx) => {
+				ctx.addChild(
+					new StockPortfolioBlock(el, source, {
+						app: this.app,
+						getQuote: (apiSymbol) => this.getSnapshot(apiSymbol),
+						resolveSymbol: normalizeSymbol,
+						appendLine: (line) => this.appendPortfolioLine(ctx.sourcePath, el, ctx, line),
+						refreshMs: UPDATE_INTERVAL,
+					})
+				);
+			});
+		});
+
+		await this.startOptional('alerts', () => {
+			const alerts = new AlertManager({
+				getQuote: (apiSymbol) => this.getSnapshot(apiSymbol),
+				resolveSymbol: normalizeSymbol,
+				getNextEarnings: async (apiSymbol) => (await nextEarnings(apiSymbol))?.date ?? null,
+				load: () => this.settings.alerts ?? [],
+				save: async (list) => {
+					this.settings.alerts = list;
+					await this.saveSettings();
+				},
+				notify: (alert, message) => this.showAlert(alert, message),
+			});
+			this.alerts = alerts;
+			this.registerInterval(alerts.start(ALERT_INTERVAL));
+			// ```stock-alerts blocks: the list of alerts, with a box to add one
+			this.registerMarkdownCodeBlockProcessor('stock-alerts', (source, el, ctx) => {
+				ctx.addChild(new StockAlertsBlock(el, alerts, ctx.sourcePath, source));
+			});
+			// Ask once for system notifications, so alerts can reach you when Obsidian is in the background.
+			if (this.settings.alertSystemNotifications && typeof Notification !== 'undefined' && Notification.permission === 'default') {
+				this.registerEvent(
+					this.app.workspace.on('editor-change', () => {
+						if (Notification.permission === 'default' && this.settings.alerts.length > 0) void Notification.requestPermission();
+					})
+				);
+			}
+		});
+
 		await this.startOptional('autocomplete', () => {
 			// $ + letters pops up matching tickers
 			this.registerEditorSuggest(
@@ -1797,6 +1896,38 @@ export default class StockPricePlugin extends Plugin {
 			});
 
 			this.addCommand({
+				id: 'insert-portfolio',
+				name: 'Insert portfolio',
+				editorCallback: (editor: Editor) => {
+					editor.replaceSelection(PORTFOLIO_BLOCK + '\n');
+				},
+			});
+
+			this.addCommand({
+				id: 'manage-alerts',
+				name: 'Manage price alerts',
+				callback: () => {
+					if (this.alerts) new AlertsModal(this.app, this.alerts).open();
+				},
+			});
+
+			this.addCommand({
+				id: 'insert-alerts',
+				name: 'Insert price alerts list',
+				editorCallback: (editor: Editor) => {
+					editor.replaceSelection(ALERTS_BLOCK + '\n');
+				},
+			});
+
+			this.addCommand({
+				id: 'check-alerts',
+				name: 'Check price alerts now',
+				callback: () => {
+					if (this.alerts) void this.alerts.checkNow().then(() => new Notice('Stock Price Tracker: alerts checked.'));
+				},
+			});
+
+			this.addCommand({
 				id: 'insert-watchlist',
 				name: 'Insert stock watchlist',
 				editorCallback: (editor: Editor) => {
@@ -1816,9 +1947,158 @@ export default class StockPricePlugin extends Plugin {
 		}
 	}
 
+	/* ---------------- portfolio & alerts ---------------- */
+
+	private snapshotCache: Map<string, { data: MarketSnapshot; timestamp: number }> = new Map();
+
+	/** Latest price, volume and 52-week range for a Yahoo symbol, cached for a minute. */
+	async getSnapshot(apiSymbol: string): Promise<MarketSnapshot> {
+		const cached = this.snapshotCache.get(apiSymbol);
+		if (cached && Date.now() - cached.timestamp < CACHE_DURATION) return cached.data;
+		const d = await this.fetchWatchData(apiSymbol);
+		const data: MarketSnapshot = {
+			symbol: apiSymbol,
+			name: d.name,
+			currency: d.currency,
+			price: d.last,
+			previousClose: d.last - d.change,
+			change: d.change,
+			changePercent: d.pct,
+			volume: d.volume,
+			avgVolume: d.avgVolume,
+			dayHigh: d.dayHigh,
+			dayLow: d.dayLow,
+			yearHigh: d.yearHigh,
+			yearLow: d.yearLow,
+			status: d.status,
+			time: Date.now(),
+		};
+		this.snapshotCache.set(apiSymbol, { data, timestamp: Date.now() });
+		return data;
+	}
+
+	/** Adds a transaction line to the end of a portfolio block in a note. */
+	async appendPortfolioLine(sourcePath: string, el: HTMLElement, ctx: MarkdownPostProcessorContext, line: string) {
+		const file = this.app.vault.getAbstractFileByPath(sourcePath);
+		if (!(file instanceof TFile)) throw new Error('Could not find the note for this portfolio.');
+		const info = ctx.getSectionInfo(el);
+		const text = await this.app.vault.read(file);
+		{
+			const lines = text.split('\n');
+			let open = -1;
+			let close = -1;
+			if (info && /^\s*(```|~~~)/.test(lines[info.lineEnd] ?? '') && /stock-portfolio/.test(lines[info.lineStart] ?? '')) {
+				open = info.lineStart;
+				close = info.lineEnd;
+			} else {
+				// Fall back to the first portfolio block in the note.
+				open = lines.findIndex((l) => /^\s*(```|~~~)\s*stock-portfolio\b/.test(l));
+				if (open >= 0) close = lines.findIndex((l, i) => i > open && /^\s*(```|~~~)\s*$/.test(l));
+			}
+			if (close < 0) throw new Error('Could not find the portfolio block in the note.');
+			// Keep the new line next to the last transaction, not after trailing blank lines.
+			let at = close;
+			while (at - 1 > open && lines[at - 1].trim() === '') at--;
+			lines.splice(at, 0, line);
+			await this.app.vault.modify(file, lines.join('\n'));
+		}
+	}
+
+	/** "$PORTFOLIO" + space: a portfolio block in place of the word. */
+	private insertPortfolio(editor: Editor, lineNo: number, from: number, to: number) {
+		const line = editor.getLine(lineNo);
+		const before = line.slice(0, from).trimEnd();
+		const after = line.slice(to).trim();
+		const block = PORTFOLIO_BLOCK;
+		const text = (before ? before + '\n' : '') + block + (after ? '\n' + after : '');
+		editor.replaceRange(text, { line: lineNo, ch: 0 }, { line: lineNo, ch: line.length });
+		const blockStart = lineNo + (before ? 1 : 0);
+		editor.setCursor({ line: blockStart + block.split('\n').length - 1 + (after ? 1 : 0), ch: 0 });
+	}
+
+	/** "$ALERT AAPL ABOVE 250" + Enter: saves the alert and turns the line into a confirmation. */
+	async createAlertFromLine(editor: Editor, lineNo: number): Promise<boolean> {
+		const line = editor.getLine(lineNo);
+		const m = line.match(/\$alert\b[ \t]*(.*)$/i);
+		if (!m || m.index === undefined || !this.alerts) return false;
+		const spec = m[1].trim();
+		if (!spec) {
+			new Notice('Stock Price Tracker: write the alert after $ALERT, like "$ALERT AAPL ABOVE 250".');
+			return true;
+		}
+		const file = this.app.workspace.getActiveFile();
+		const result = await this.alerts.add(spec, file?.path);
+		if (typeof result === 'string') {
+			new Notice(`Stock Price Tracker: ${result}`, 8000);
+			return true;
+		}
+		const done = `Alert set: ${this.alerts.describe(result)}`;
+		// The line may have moved while the alert was saved; find it again.
+		const current = editor.getLine(lineNo) === line ? lineNo : this.findLine(editor, line);
+		if (current < 0) return true;
+		editor.replaceRange(line.slice(0, m.index) + done, { line: current, ch: 0 }, { line: current, ch: line.length });
+		if (!/^\s*(```|~~~)\s*stock-alerts\b/m.test(editor.getValue())) {
+			editor.replaceRange('\n' + ALERTS_BLOCK, { line: current, ch: editor.getLine(current).length });
+		}
+		new Notice(`Stock Price Tracker: ${done}`);
+		return true;
+	}
+
+	private findLine(editor: Editor, text: string): number {
+		for (let i = 0; i < editor.lineCount(); i++) if (editor.getLine(i) === text) return i;
+		return -1;
+	}
+
+	/** Enter typed at the end of a "$ALERT ..." line. */
+	private async handleEnter(editor: Editor) {
+		try {
+			const lineNo = editor.getCursor().line - 1;
+			if (lineNo < 0) return;
+			const prev = editor.getLine(lineNo);
+			if (!/\$alert\b/i.test(prev)) return;
+			// The new line Enter made stays: the user pressed Enter to move on.
+			await this.createAlertFromLine(editor, lineNo);
+		} catch (error) {
+			const reason = error instanceof Error ? error.message : String(error);
+			console.error('Stock Price Tracker alert error:', error);
+			new Notice(`Stock Price Tracker: could not set the alert (${reason})`);
+		}
+	}
+
+	/** Shows a triggered alert: a pop-up that stays until clicked, and a system notification if allowed. */
+	private showAlert(alert: PriceAlert, message: string) {
+		const what = this.alerts ? this.alerts.describe(alert) : alert.symbol;
+		const time = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+		const content = createFragment((frag) => {
+			const box = frag.createDiv({ cls: 'stp-alert-notice' });
+			const head = box.createDiv({ cls: 'stp-alert-notice-head' });
+			setIcon(head.createSpan({ cls: 'stp-alert-notice-icon' }), 'bell-ring');
+			head.createSpan({ cls: 'stp-alert-notice-title', text: 'Price alert' });
+			head.createSpan({ cls: 'stp-alert-notice-time', text: time });
+			box.createDiv({ cls: 'stp-alert-notice-what', text: what });
+			box.createDiv({ cls: 'stp-alert-notice-msg', text: message });
+			const actions = box.createDiv({ cls: 'stp-alert-notice-actions' });
+			const view = actions.createEl('button', { cls: 'mod-cta', text: 'View alerts' });
+			view.addEventListener('click', () => {
+				if (this.alerts) new AlertsModal(this.app, this.alerts).open();
+			});
+			actions.createSpan({ cls: 'stp-alert-notice-hint', text: 'Click to dismiss' });
+		});
+		// Stays until clicked, so an alert isn't missed while you're away from the screen.
+		new Notice(content, 0);
+		if (this.settings.alertSystemNotifications && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+			try {
+				new Notification(`Price alert: ${alert.symbol}`, { body: message, silent: false });
+			} catch {
+				// A system notification is extra; the pop-up above is enough.
+			}
+		}
+	}
+
 	async loadSettings() {
 		const saved = (await this.loadData()) as Partial<StockPluginSettings> | null;
 		this.settings = { ...DEFAULT_SETTINGS, ...saved };
+		if (!Array.isArray(this.settings.alerts)) this.settings.alerts = [];
 		if (!WATCH_SORTS.some(([value]) => value === this.settings.watchlistSort)) {
 			this.settings.watchlistSort = DEFAULT_SETTINGS.watchlistSort;
 		}
@@ -1971,6 +2251,16 @@ export default class StockPricePlugin extends Plugin {
 				return;
 			}
 
+			// $PORTFOLIO (any case) + space turns into a portfolio dashboard.
+			const pf = textBeforeCursor.match(/\$portfolio\s*$/i);
+			if (pf && pf.index !== undefined) {
+				this.insertPortfolio(editor, cursor.line, pf.index, cursor.ch);
+				return;
+			}
+
+			// "$ALERT AAPL ABOVE 250" is set with Enter (handleEnter), not with each space.
+			if (/\$alert\b/i.test(textBeforeCursor)) return;
+
 			// Both "Show quotes" and "Show chart" are off: tickers stay plain text.
 			if (!this.settings.showQuotes && !this.settings.autoChart) return;
 
@@ -2004,6 +2294,15 @@ export default class StockPricePlugin extends Plugin {
 		const earn = lineText.match(/\$earnings\b/i);
 		if (earn && earn.index !== undefined) {
 			this.insertEarnings(editor, lineNo, earn.index, earn.index + earn[0].length);
+			return;
+		}
+		const pf = lineText.match(/\$portfolio\b/i);
+		if (pf && pf.index !== undefined) {
+			this.insertPortfolio(editor, lineNo, pf.index, pf.index + pf[0].length);
+			return;
+		}
+		if (/\$alert\b/i.test(lineText)) {
+			await this.createAlertFromLine(editor, lineNo);
 			return;
 		}
 		const match = lineText.match(TICKER_ON_LINE);
